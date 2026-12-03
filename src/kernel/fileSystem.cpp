@@ -13,6 +13,7 @@
 #include "libs/errno.h"
 #include "libs/libs.h"
 #include "libs/network.h"
+#include "loader/graphicsSettings.h"
 
 #include <algorithm>
 #include <atomic>
@@ -591,7 +592,13 @@ int KYTY_SYSV_ABI KernelOpen(const char* path, int flags, uint16_t mode) {
 			LOGF_COLOR(result ? Log::Color::Green : Log::Color::Red, "\tCreate: %s, %s\n",
 			           Common::PathToString(file->real_name).c_str(), result ? "[ok]" : "[fail]");
 		} else {
-			result = file->f.Open(file->real_name, rw_mode);
+			auto open_name = file->real_name;
+			if (rw_mode == Common::File::Mode::Read) {
+				if (auto redirected = Loader::GraphicsSettings::RedirectReadFile(file->real_name); !redirected.empty()) {
+					open_name = std::move(redirected);
+				}
+			}
+			result = file->f.Open(open_name, rw_mode);
 
 			LOGF_COLOR(result ? Log::Color::Green : Log::Color::Red, "\tOpen: %s, %s\n",
 			           Common::PathToString(file->real_name).c_str(), result ? "[ok]" : "[fail]");
@@ -1195,8 +1202,13 @@ int StatHostPath(const std::filesystem::path& real_file_name, FileStat* sb) {
 
 	FileStat stat {};
 	stat.st_mode = 0000777u | (is_dir ? 0040000u : 0100000u);
-	const uint64_t size =
+	uint64_t size =
 	    is_dir ? PackDirents(Common::File::GetDirEntries(real_file_name)).size() : info->size;
+	if (!is_dir) {
+		if (auto redirected_size = Loader::GraphicsSettings::RedirectedFileSize(real_file_name); redirected_size.has_value()) {
+			size = *redirected_size;
+		}
+	}
 	SetStatSize(&stat, size, is_dir);
 	SetStatTimes(&stat, is_dir ? std::nullopt : Common::File::GetTimes(real_file_name));
 	*sb = stat;

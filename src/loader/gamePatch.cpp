@@ -77,6 +77,7 @@ std::unique_ptr<Plan> g_pending_plan;
 std::vector<uint64_t> g_applied_cave_pages;
 std::mutex g_live_mutex;
 std::vector<LiveCheat> g_live_cheats;
+std::vector<AppliedRange> g_applied_ranges;
 std::filesystem::path g_plan_path;
 std::string g_live_status = "No JSON cheat plan loaded";
 
@@ -719,11 +720,23 @@ bool ApplyWrites(Plan* plan, const Program& program, std::string* error) {
 // with all other bytes checked and the module mapping verified.
 void PublishCheats(const Plan& plan, const Program* program, uint64_t source_base) {
     std::vector<LiveCheat> items;
+    std::vector<AppliedRange> ranges;
     for (const auto& entry : plan.cheats) {
         LiveCheat c;
         c.info.name = entry.name;
         c.info.enabled = entry.enabled;
         c.info.applied = entry.enabled && program != nullptr;
+        if (program != nullptr) {
+            for (const auto& w : entry.writes) {
+                uint64_t target = w.target_address;
+                if (target == 0 && w.pattern.empty()) {
+                    Translate(*program, source_base, w.source_address, &target);
+                }
+                if (target >= program->base_vaddr && target - program->base_vaddr < program->mapped_size) {
+                    ranges.push_back({target - program->base_vaddr, w.on.size(), entry.name, entry.enabled});
+                }
+            }
+        }
         if (program && !plan.restart_only && entry.writes.size() == 1) {
             const auto& w = entry.writes.front();
             uint64_t target = 0;
@@ -751,6 +764,7 @@ void PublishCheats(const Plan& plan, const Program* program, uint64_t source_bas
     }
     std::scoped_lock lock(g_live_mutex);
     g_live_cheats = std::move(items);
+    g_applied_ranges = std::move(ranges);
     g_live_status = program ? "Matched game; code-hook changes require a restart" : "Cheat plan loaded; waiting for a matching game module";
 }
 
@@ -819,6 +833,11 @@ std::vector<CheatInfo> ListCheats() {
     result.reserve(g_live_cheats.size());
     for (const auto& c : g_live_cheats) result.push_back(c.info);
     return result;
+}
+
+std::vector<AppliedRange> AppliedRanges() {
+    std::scoped_lock lock(g_live_mutex);
+    return g_applied_ranges;
 }
 
 std::string CheatStatus() {
@@ -961,6 +980,7 @@ void Clear() {
     {
         std::scoped_lock lock(g_live_mutex);
         g_live_cheats.clear();
+        g_applied_ranges.clear();
         g_plan_path.clear();
         g_live_status = "No JSON cheat plan loaded";
     }

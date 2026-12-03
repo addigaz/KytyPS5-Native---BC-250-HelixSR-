@@ -531,6 +531,7 @@ internal static class KytyBridge
         env["KYTY_SHARP_FG_MODE"] = fgMode;
         env["KYTYPS5_ARCHIVE_READER"] = Value("archive_reader") == "compatibility" ? "compatibility" : "fast";
         env["KYTYPS5_MENU_SETTINGS"] = ProfileFile(titleId, ebootPath) + ".menu.json";
+        env["KYTYPS5_GRAPHICS_SETTINGS"] = ProfileFile(titleId, ebootPath) + ".graphics.json";
 
         // Upscaling (after the upstream strip, like the FG mode). The output resolution is the game's own: Kyty
         // reports 4K or, for titles that allow resolution detection, 1080p from the window size. A choice here

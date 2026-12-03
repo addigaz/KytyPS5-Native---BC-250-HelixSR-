@@ -18,9 +18,13 @@ internal sealed partial class ConsoleWindow
     private TextBlock _saveStatus = Text("Changes apply on the next launch.", 16, "#9FB2CA");
     private Button? _scopeButton;
     private Dictionary<string, string> _values = [];
+    private Dictionary<string, double> _gfxDraft = new(StringComparer.Ordinal);
+    private string _gfxLoadedPath = "";
+    private bool _gfxDirty;
     private int _category;
     private readonly (string Id, string Title, string Symbol, string Description)[] _groups = [
         ("Display", "Screen & video", "◫", "Resolution, refresh rate and the way your games are presented."),
+        ("Graphics", "Game graphics", "◈", "Independent per-game graphics settings shared with the in-game PS menu."),
         ("Upscaling", "Upscaling", "↗", "Choose the reconstruction method and balance image quality with performance."),
         ("Frame Generation", "Frame generation", "▥", "Lossless Scaling frame generation (needs your own Lossless Scaling from Steam)."),
         ("Audio", "Audio", "♪", "Background music and interface sounds. Changes take effect immediately."),
@@ -110,6 +114,7 @@ internal sealed partial class ConsoleWindow
             else row.Click += (_, _) => EditOption(option.Id, option.Label);
             content.Children.Add(row);
         }
+        if (group.Id == "Graphics") AddGameGraphics(content);
         if (group.Id == "Cheats") AddCheats(content);
         if (group.Id == "Audio") AddAudioSettings(content);
         if (group.Id == "Extra")
@@ -177,6 +182,383 @@ internal sealed partial class ConsoleWindow
             SaveValue(id, value); SetCategory(_category); Focus(_rows.FirstOrDefault());
         }, id is "keymap" or "extraArguments" or "extraEnvironment",
             id is "patch" or "addcont" or "shaderFolder" or "bufferFolder" or "printfFolder");
+    }
+
+    private void AddGameGraphics(StackPanel content)
+    {
+        if (_settingsGame is null)
+        {
+            if (Selected is { } selected)
+            {
+                content.Children.Add(Note("Game graphics settings are independent per title and executable version. Open the selected game's profile below."));
+                var manage = Setting(selected.Name, "Open game graphics", selected.TitleId + "  /  " + selected.Version);
+                manage.Click += (_, _) => ShowSettings(selected, "Graphics");
+                content.Children.Add(manage);
+            }
+            else
+            {
+                content.Children.Add(Note("Select a game in your library to configure its independent graphics settings."));
+            }
+            return;
+        }
+
+        var profile = GameGraphicsSettings.FindProfile(_settingsGame.TitleId, _settingsGame.Version);
+        if (profile is null)
+        {
+            var titleMatch = GameGraphicsSettings.FindProfileForTitle(_settingsGame.TitleId);
+            var msg = titleMatch is not null
+                ? $"Installed {_settingsGame.Name} ({_settingsGame.TitleId}) is version {_settingsGame.Version}; verified graphics settings require version {titleMatch.Version}. No unverified controls are exposed."
+                : $"No verified graphics settings profile exists for {_settingsGame.Name} ({_settingsGame.TitleId} {_settingsGame.Version}).";
+            content.Children.Add(Note(msg));
+            return;
+        }
+
+        var configPath = GameGraphicsSettings.ConfigPath(_settingsGame.TitleId, _settingsGame.Path);
+        if (!string.Equals(_gfxLoadedPath, configPath, StringComparison.Ordinal))
+        {
+            _gfxDraft = GameGraphicsSettings.LoadOverrides(profile, configPath);
+            _gfxLoadedPath = configPath;
+            _gfxDirty = false;
+        }
+
+        var runtimeStatus = GameGraphicsSettings.LoadRuntimeStatus(profile, configPath);
+        var conflicts = GameGraphicsSettings.DetectConflicts(profile, _values.GetValueOrDefault("patch"));
+        var hasLastWorking = File.Exists(GameGraphicsSettings.LastWorkingPath(configPath));
+        var hasPendingRestart = profile.Settings.Any(def =>
+            def.ApplyMode != GraphicsApplyMode.Live &&
+            (_gfxDraft.ContainsKey(def.Id) ||
+             (runtimeStatus?.Settings.TryGetValue(def.Id, out var rs) == true && rs.PendingRestart)));
+
+        var headerText = $"{profile.GameName}  ·  {profile.TitleId}  ·  v{profile.Version}  —  " +
+                         $"Shared with the in-game PS menu ({profile.Settings.Count} verified settings). " +
+                         "Live settings apply in-game on the next frame boundary; Restart settings apply on game launch.";
+        content.Children.Add(Note(headerText));
+
+        if (hasPendingRestart)
+        {
+            content.Children.Add(new Border
+            {
+                Background = Brush("#3D2B12"),
+                CornerRadius = new(8),
+                Padding = new(18, 12),
+                Margin = new(0, 0, 0, 8),
+                Child = Text("PENDING RESTART: One or more Restart-required graphics settings are modified and will take effect on the next game launch.", 15, "#FFD27D"),
+            });
+        }
+
+        var summaryNote = !string.IsNullOrEmpty(conflicts.Summary) ? conflicts.Summary : runtimeStatus?.ConflictSummary ?? "";
+        if (!string.IsNullOrEmpty(summaryNote))
+        {
+            content.Children.Add(new Border
+            {
+                Background = Brush("#2A2438"),
+                CornerRadius = new(8),
+                Padding = new(18, 12),
+                Margin = new(0, 0, 0, 8),
+                Child = Text(summaryNote, 15, "#D9C7FF"),
+            });
+        }
+
+        foreach (var category in profile.Categories)
+        {
+            var catSettings = profile.Settings.Where(s => s.Category == category).ToList();
+            if (catSettings.Count == 0) continue;
+            content.Children.Add(new TextBlock
+            {
+                Text = category.ToUpperInvariant(),
+                FontSize = 14,
+                FontWeight = FontWeight.SemiBold,
+                Foreground = Brush("#7FB6FF"),
+                Margin = new(4, 12, 0, 2),
+            });
+
+            foreach (var def in catSettings)
+            {
+                GraphicsRuntimeStatusItem? st = null;
+                runtimeStatus?.Settings.TryGetValue(def.Id, out st);
+                var verifiedOriginal = GameGraphicsSettings.ResolveVerifiedOriginal(def, runtimeStatus);
+                var hasOverride = _gfxDraft.TryGetValue(def.Id, out var currentVal);
+                var conflictReason = conflicts.SettingConflicts.GetValueOrDefault(def.Id)
+                    ?? (st?.Conflict == true ? st.ConflictReason : null);
+                var isConflict = !string.IsNullOrEmpty(conflictReason);
+
+                var row = BuildGraphicsSettingRow(def, hasOverride, currentVal, verifiedOriginal, st, conflictReason);
+                if (!isConflict)
+                {
+                    void Step(int direction)
+                    {
+                        using var operation = _audio.Sounds.Operation();
+                        var has = _gfxDraft.TryGetValue(def.Id, out var cur);
+                        var baseVal = has ? cur
+                            : verifiedOriginal.HasValue ? verifiedOriginal.Value
+                            : st?.EffectiveKnown == true && st.EffectiveValue.HasValue ? st.EffectiveValue.Value
+                            : def.StepSeed;
+
+                        double next;
+                        if (def.Kind == GraphicsControlKind.Toggle)
+                        {
+                            next = baseVal >= 0.5 ? 0.0 : 1.0;
+                        }
+                        else if (def.Kind == GraphicsControlKind.Selector)
+                        {
+                            var count = Math.Max(1, def.Choices?.Length ?? 1);
+                            var idx = Math.Clamp((int)Math.Round(baseVal), 0, count - 1);
+                            next = (idx + (direction > 0 ? 1 : count - 1)) % count;
+                        }
+                        else
+                        {
+                            next = GameGraphicsSettings.Clamp(def, baseVal + direction * def.Step);
+                        }
+
+                        if (profile.TitleId == "PPSA26344" && def.Id == "ladder_preset")
+                        {
+                            foreach (var cid in new[] { "lod_scale", "dynamic_detail_reduce", "sun_shadow_views_delta", "small_caster_cull" })
+                                _gfxDraft.Remove(cid);
+                        }
+                        if (def.ApplyMode != GraphicsApplyMode.Live &&
+                            verifiedOriginal.HasValue &&
+                            GameGraphicsSettings.ValuesEqual(def, next, verifiedOriginal.Value))
+                        {
+                            _gfxDraft.Remove(def.Id);
+                        }
+                        else
+                        {
+                            _gfxDraft[def.Id] = next;
+                        }
+                        _gfxDirty = true;
+                        _saveStatus.Text = $"Staged {def.Label} — select Apply Changes or Save Custom Configuration.";
+                        _audio.Sounds.Request(def.Kind == GraphicsControlKind.Toggle
+                            ? (next >= 0.5 ? UiSound.Enable : UiSound.Disable)
+                            : UiSound.Confirm);
+                        var idxFocus = _rows.IndexOf(row);
+                        SetCategory(_category);
+                        Focus(_rows.ElementAtOrDefault(idxFocus));
+                    }
+                    _adjust[row] = Step;
+                    row.Click += (_, _) => Step(1);
+                }
+                content.Children.Add(row);
+            }
+        }
+
+        content.Children.Add(new TextBlock
+        {
+            Text = "ACTIONS",
+            FontSize = 14,
+            FontWeight = FontWeight.SemiBold,
+            Foreground = Brush("#7FB6FF"),
+            Margin = new(4, 14, 0, 2),
+        });
+
+        var applyRow = Setting("Apply Changes", _gfxDirty ? "Apply pending" : "Up to date",
+            "Commits staged per-game graphics settings to the shared configuration file.");
+        applyRow.Click += (_, _) =>
+        {
+            try
+            {
+                GameGraphicsSettings.SaveOverrides(profile, configPath, _gfxDraft, updateLastWorkingIfMissing: false);
+                _gfxDirty = false;
+                var restartNeeded = profile.Settings.Any(s => s.ApplyMode != GraphicsApplyMode.Live && _gfxDraft.ContainsKey(s.Id));
+                _saveStatus.Text = restartNeeded
+                    ? "✓  Applied — restart-required settings take effect on the next game launch."
+                    : "✓  Applied — shared with the in-game PS menu.";
+                _audio.Sounds.Request(UiSound.Confirm);
+                var idx = _rows.IndexOf(applyRow); SetCategory(_category); Focus(_rows.ElementAtOrDefault(idx));
+            }
+            catch (Exception e) { Message("Could not apply graphics settings", e.Message); }
+        };
+        content.Children.Add(applyRow);
+
+        var saveRow = Setting("Save Custom Configuration", _gfxDraft.Count > 0 ? $"{_gfxDraft.Count} override(s)" : "Default",
+            "Persists your custom profile to the shared per-game configuration used by both launcher and PS menu.");
+        saveRow.Click += (_, _) =>
+        {
+            try
+            {
+                GameGraphicsSettings.SaveOverrides(profile, configPath, _gfxDraft, updateLastWorkingIfMissing: true);
+                _gfxDirty = false;
+                _saveStatus.Text = "✓  Saved custom graphics configuration (shared with PS menu).";
+                _audio.Sounds.Request(UiSound.Confirm);
+                var idx = _rows.IndexOf(saveRow); SetCategory(_category); Focus(_rows.ElementAtOrDefault(idx));
+            }
+            catch (Exception e) { Message("Could not save graphics configuration", e.Message); }
+        };
+        content.Children.Add(saveRow);
+
+        var restoreRow = Setting("Restore Defaults", _gfxDraft.Count > 0 ? "Restore originals" : "Using defaults",
+            "Clears custom overrides and restores every setting to the game's verified original values.");
+        restoreRow.Click += (_, _) => Confirm(
+            "Restore verified original graphics settings?",
+            $"All custom graphics overrides for {profile.GameName} will be cleared so the game uses its verified original values.",
+            "Restore Defaults",
+            () =>
+            {
+                try
+                {
+                    GameGraphicsSettings.RestoreDefaults(profile, configPath);
+                    _gfxDraft.Clear();
+                    _gfxDirty = false;
+                    _saveStatus.Text = "✓  Restored verified original game graphics settings.";
+                    SetCategory(_category);
+                    Focus(_rows.FirstOrDefault());
+                }
+                catch (Exception e) { Message("Could not restore defaults", e.Message); }
+            });
+        content.Children.Add(restoreRow);
+
+        var recoverRow = Setting("Recover Last Known Working", hasLastWorking ? "Available" : "None yet",
+            "Restores the last verified working graphics configuration snapshot saved after a stable run.");
+        recoverRow.Click += (_, _) =>
+        {
+            if (GameGraphicsSettings.TryRecoverLastWorking(profile, configPath, out var recovered, out var msg))
+            {
+                _gfxDraft = recovered;
+                _gfxDirty = false;
+                _saveStatus.Text = "✓  " + msg;
+                _audio.Sounds.Request(UiSound.Confirm);
+                SetCategory(_category);
+                Focus(_rows.FirstOrDefault());
+            }
+            else
+            {
+                _saveStatus.Text = msg;
+                Message("Last known working configuration", msg);
+            }
+        };
+        content.Children.Add(recoverRow);
+    }
+
+    private Button BuildGraphicsSettingRow(
+        GraphicsSettingDefinition def,
+        bool hasOverride,
+        double currentVal,
+        double? verifiedOriginal,
+        GraphicsRuntimeStatusItem? runtimeStatus,
+        string? conflictReason)
+    {
+        var isConflict = !string.IsNullOrEmpty(conflictReason);
+        var grid = new Grid { ColumnDefinitions = new("*,290"), ColumnSpacing = 24 };
+        var left = new StackPanel { Spacing = 5, VerticalAlignment = VerticalAlignment.Center };
+
+        // Title + Mode / Conflict Badge
+        var titleLine = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center };
+        titleLine.Children.Add(Text(def.Label, 20));
+        var (badgeText, badgeBg, badgeFg) = isConflict
+            ? ("CONFLICT", "#5C1E26", "#FFB8C0")
+            : def.ApplyMode == GraphicsApplyMode.Live
+                ? ("LIVE", "#163A2B", "#8AF0B8")
+                : def.ApplyMode == GraphicsApplyMode.ReloadRequired
+                    ? ("RELOAD", "#3B3116", "#FFE08A")
+                    : ("RESTART", "#3B2814", "#FFC37A");
+        titleLine.Children.Add(new Border
+        {
+            Background = Brush(badgeBg),
+            CornerRadius = new(4),
+            Padding = new(8, 2),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = Text(badgeText, 12, badgeFg, FontWeight.SemiBold),
+        });
+        left.Children.Add(titleLine);
+
+        if (def.Description.Length > 0)
+            left.Children.Add(Text(def.Description, 14, "#A4B5CA"));
+
+        if (isConflict)
+        {
+            left.Children.Add(Text("Conflict: " + conflictReason, 14, "#FF9CA8"));
+        }
+        else if (def.Kind is GraphicsControlKind.Toggle or GraphicsControlKind.Selector)
+        {
+            // Inline option pills: ALWAYS append (Default) to the verified original option, even when another is selected!
+            var optionStrip = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new(0, 3, 0, 0) };
+            var count = def.Kind == GraphicsControlKind.Toggle ? 2 : (def.Choices?.Length ?? 0);
+            int? activeIdx = hasOverride ? (int)Math.Round(currentVal)
+                : verifiedOriginal.HasValue ? (int)Math.Round(verifiedOriginal.Value)
+                : runtimeStatus?.EffectiveKnown == true && runtimeStatus.EffectiveValue.HasValue
+                    ? (int)Math.Round(runtimeStatus.EffectiveValue.Value)
+                : null;
+
+            for (var i = 0; i < count; i++)
+            {
+                var isSelected = activeIdx.HasValue && activeIdx.Value == i;
+                var label = GameGraphicsSettings.FormatOptionLabel(def, i, verifiedOriginal);
+                optionStrip.Children.Add(new Border
+                {
+                    Background = Brush(isSelected ? "#264B73" : "#111B29"),
+                    BorderBrush = Brush(isSelected ? "#7FB6FF" : "#28394F"),
+                    BorderThickness = new(1),
+                    CornerRadius = new(5),
+                    Padding = new(9, 3),
+                    Margin = new(0, 0, 6, 4),
+                    Child = Text(label, 13, isSelected ? "#FFFFFF" : "#9BB0C9", isSelected ? FontWeight.SemiBold : FontWeight.Normal),
+                });
+            }
+            left.Children.Add(optionStrip);
+        }
+        else
+        {
+            // Visual slider track with labeled verified original tick mark!
+            var span = Math.Max(1e-6, def.MaxValue - def.MinValue);
+            var displayVal = hasOverride ? currentVal
+                : verifiedOriginal.HasValue ? verifiedOriginal.Value
+                : runtimeStatus?.EffectiveKnown == true && runtimeStatus.EffectiveValue.HasValue ? runtimeStatus.EffectiveValue.Value
+                : def.StepSeed;
+            var curFrac = Math.Clamp((displayVal - def.MinValue) / span, 0.0, 1.0);
+
+            const double trackWidth = 340.0;
+            var trackCanvas = new Canvas { Width = trackWidth, Height = 18, Margin = new(0, 4, 0, 0), HorizontalAlignment = HorizontalAlignment.Left };
+            var bgBar = new Border { Width = trackWidth, Height = 6, Background = Brush("#243448"), CornerRadius = new(3) };
+            Canvas.SetTop(bgBar, 6);
+            trackCanvas.Children.Add(bgBar);
+
+            var fillBar = new Border { Width = Math.Max(4.0, trackWidth * curFrac), Height = 6, Background = Brush("#6DB3FF"), CornerRadius = new(3) };
+            Canvas.SetTop(fillBar, 6);
+            trackCanvas.Children.Add(fillBar);
+
+            if (verifiedOriginal.HasValue)
+            {
+                var origFrac = Math.Clamp((verifiedOriginal.Value - def.MinValue) / span, 0.0, 1.0);
+                var tick = new Border { Width = 3, Height = 16, Background = Brush("#FFD86B"), CornerRadius = new(1) };
+                Canvas.SetLeft(tick, Math.Clamp(trackWidth * origFrac - 1.5, 0, trackWidth - 3));
+                Canvas.SetTop(tick, 1);
+                trackCanvas.Children.Add(tick);
+            }
+
+            var thumb = new Border { Width = 12, Height = 12, Background = Brush("#FFFFFF"), CornerRadius = new(6) };
+            Canvas.SetLeft(thumb, Math.Clamp(trackWidth * curFrac - 6, 0, trackWidth - 12));
+            Canvas.SetTop(thumb, 3);
+            trackCanvas.Children.Add(thumb);
+
+            left.Children.Add(trackCanvas);
+            var rangeStr = $"{GameGraphicsSettings.FormatRawValue(def, def.MinValue)} .. {GameGraphicsSettings.FormatRawValue(def, def.MaxValue)}";
+            if (verifiedOriginal.HasValue)
+                rangeStr += $"   ·   Original tick: {GameGraphicsSettings.FormatRawValue(def, verifiedOriginal.Value)} (Default)";
+            left.Children.Add(Text(rangeStr, 13, verifiedOriginal.HasValue ? "#E8CE82" : "#8EA2BA"));
+        }
+
+        if (runtimeStatus?.EffectiveKnown == true && !string.IsNullOrEmpty(runtimeStatus.EffectiveLabel))
+        {
+            var effText = "Last effective value: " + runtimeStatus.EffectiveLabel +
+                          (runtimeStatus.Overwritten ? "  (OVERWRITTEN BY GAME)" : "");
+            left.Children.Add(Text(effText, 13, runtimeStatus.Overwritten ? "#FFB969" : "#8BC7B0"));
+        }
+
+        grid.Children.Add(left);
+
+        var rightValue = isConflict
+            ? "Conflict"
+            : GameGraphicsSettings.FormatSelectedValue(def, hasOverride, currentVal, verifiedOriginal);
+        var state = Text(rightValue + (isConflict ? "" : "  ›"), 19, isConflict ? "#FF9CA8" : "#BBDFFF", FontWeight.Medium);
+        state.TextAlignment = TextAlignment.Right;
+        state.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(state, 1);
+        grid.Children.Add(state);
+
+        var row = Button("", () => { }, "setting");
+        row.Content = grid;
+        row.Tag = state;
+        _rows.Add(row);
+        return row;
     }
 
     private void AddCheats(StackPanel content)

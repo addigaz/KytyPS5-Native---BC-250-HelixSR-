@@ -23,6 +23,7 @@
 #include "kernel/pthread.h"
 #include "loader/elf.h"
 #include "loader/gamePatch.h"
+#include "loader/graphicsSettings.h"
 #include "loader/guestInstructionPatcher.h"
 #include "loader/jit.h"
 #include "loader/symbolDatabase.h"
@@ -1482,10 +1483,12 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 	auto* libc = Common::File::IsFileExisting(libc_path) ? LoadProgram(libc_path) : nullptr;
 	RelocateAll();
 
+	std::filesystem::path render_preset_path;
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER)
 	// Profile-derived render presets apply before the title constructs its render graph. Keep this plan separate
 	// from the user's cheats, so their original file remains the source of live cheat selections.
 	if (const char* preset = std::getenv("KYTY_RENDER_PRESET_PATCH"); preset != nullptr && *preset != '\0') {
+		render_preset_path = preset;
 		if (!GamePatch::Apply(preset, m_programs.empty() ? nullptr : m_programs.front(), m_programs)) {
 			EXIT("Failed to apply render preset\n");
 		}
@@ -1503,6 +1506,7 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 			EXIT("Failed to apply game cheat\n");
 		}
 	}
+	GraphicsSettings::Initialize(m_programs.empty() ? nullptr : m_programs.front(), render_preset_path);
 	Common::WriteFpEnv(Common::GuestFpEnv);
 	if (libc != nullptr && libc->dynamic_info->init_vaddr != 0) {
 		StartModule(libc, 0, nullptr, nullptr);
@@ -1533,6 +1537,7 @@ void RuntimeLinker::Clear() {
 	// EXIT_NOT_IMPLEMENTED(!Common::Thread::IsMainThread());
 
 	Common::LockGuard lock(m_mutex);
+	GraphicsSettings::Clear();
 	GamePatch::Clear();
 
 	for (auto* p: m_programs) {

@@ -177,6 +177,73 @@ internal static class Verification
             GameArchiveVerification.Run(root, Check);
             GamepadVerification.Run(Check);
             AudioVerification.Run(Check);
+
+            // Beta 14: Independent per-game graphics settings verification
+            var gtaProfile = GameGraphicsSettings.FindProfile("PPSA38500", "01.002.001");
+            var yoteiProfile = GameGraphicsSettings.FindProfile("PPSA26344", "02.002.000");
+            var demonsProfile = GameGraphicsSettings.FindProfile("PPSA01341", "01.007.000");
+            var astroProfile = GameGraphicsSettings.FindProfile("PPSA21567", "01.018.000");
+            Check(gtaProfile is not null && yoteiProfile is not null && demonsProfile is not null && astroProfile is not null,
+                "All 4 target titles have exact-version graphics settings profiles");
+            Check(GameGraphicsSettings.FindProfile("PPSA38500", "01.000.000") is null &&
+                  GameGraphicsSettings.FindProfile("PPSA00000", "01.000.000") is null,
+                "Mismatched executable versions and unsupported titles expose no invented graphics settings");
+            Check(!gtaProfile!.Categories.SequenceEqual(yoteiProfile!.Categories) &&
+                  !demonsProfile!.Categories.SequenceEqual(astroProfile!.Categories),
+                "Each game keeps independent categories rather than a unified layout");
+            Check(yoteiProfile.Settings.Single(s => s.Id == "ladder_preset").Choices!.Length == 5,
+                "Ghost of Yotei exposes only verified safe ladder rows (0-15) and excludes rows 16-21");
+
+            // Verified (Default) labeling & no guessed defaults
+            var lodLockDef = gtaProfile.Settings.Single(s => s.Id == "lod_lock");
+            var lodScaleDef = gtaProfile.Settings.Single(s => s.Id == "lod_scale");
+            Check(GameGraphicsSettings.ResolveVerifiedOriginal(lodLockDef, null) == 0.0 &&
+                  GameGraphicsSettings.FormatOptionLabel(lodLockDef, 0, 0.0) == "Off (Default)" &&
+                  GameGraphicsSettings.FormatOptionLabel(lodLockDef, 1, 0.0) == "On",
+                "Verified static original appends (Default) to the original option even when another option is selected");
+            Check(GameGraphicsSettings.ResolveVerifiedOriginal(lodScaleDef, null) is null &&
+                  GameGraphicsSettings.FormatSelectedValue(lodScaleDef, false, 0, null) == "Unchanged",
+                "Mode-dependent settings never label guessed values as (Default) before verified runtime capture");
+
+            // Runtime status sidecar & exact version enforcement
+            var gtaCfg = GameGraphicsSettings.ConfigPath("PPSA38500", eboot);
+            File.WriteAllText(GameGraphicsSettings.StatusPath(gtaCfg),
+                """{"schema":"kyty-graphics-status-v1","title_id":"PPSA38500","version":"01.002.001","settings":{"lod_scale":{"original_known":true,"original_value":1.0,"original":"1.00x","effective_known":true,"effective":"0.80x","effective_value":0.8},"reflection_map_size":{"original_known":true,"original_value":0,"original":"Low (128)","effective_known":true,"effective":"High (256)","effective_value":1}}}""");
+            var gtaStatus = GameGraphicsSettings.LoadRuntimeStatus(gtaProfile, gtaCfg);
+            var reflDef = gtaProfile.Settings.Single(s => s.Id == "reflection_map_size");
+            var reflOrig = GameGraphicsSettings.ResolveVerifiedOriginal(reflDef, gtaStatus);
+            Check(reflOrig == 0.0 &&
+                  GameGraphicsSettings.FormatOptionLabel(reflDef, 0, reflOrig) == "Low (128) (Default)" &&
+                  GameGraphicsSettings.FormatOptionLabel(reflDef, 1, reflOrig) == "High (256)" &&
+                  GameGraphicsSettings.ResolveVerifiedOriginal(lodScaleDef, gtaStatus) == 1.0,
+                "Captured runtime originals label (Default) on the verified option and slider tick for the active mode");
+
+            // Shared persistence, Restore Defaults, and Recover Last Known Working
+            GameGraphicsSettings.SaveOverrides(gtaProfile, gtaCfg, new Dictionary<string, double> { ["lod_scale"] = 0.85, ["reflection_map_size"] = 1.0 }, updateLastWorkingIfMissing: true);
+            var loadedGfx = GameGraphicsSettings.LoadOverrides(gtaProfile, gtaCfg);
+            Check(Math.Abs(loadedGfx["lod_scale"] - 0.85) < 1e-3 && loadedGfx["reflection_map_size"] == 1.0,
+                "Shared per-game .graphics.json persists overrides cleanly");
+            GameGraphicsSettings.RestoreDefaults(gtaProfile, gtaCfg);
+            Check(GameGraphicsSettings.LoadOverrides(gtaProfile, gtaCfg).Count == 0,
+                "Restore Defaults clears overrides to restore verified original game values");
+            Check(GameGraphicsSettings.TryRecoverLastWorking(gtaProfile, gtaCfg, out var recGfx, out _) &&
+                  Math.Abs(recGfx["lod_scale"] - 0.85) < 1e-3,
+                "Recover Last Known Working restores the last verified snapshot");
+
+            // Conflict detection: GTA VI shared 0xa727e9 No Bloom / No lens flare + No Motion Blur
+            var gtaPatch = Path.Combine(root, "gta6_vipatch.json");
+            File.WriteAllText(gtaPatch, """{"id":"PPSA38500","version":"01.002.001","source_base":"0x400000","mods":[{"name":"No Bloom","enabled":true,"memory":[{"offset":"0xe727e9","on":"9090"}]},{"name":"No lens flare","enabled":true,"memory":[{"offset":"0xe727e9","on":"9090"}]},{"name":"No Motion Blur","enabled":true,"memory":[{"offset":"0x3cec0ef","on":"9090"}]}]}""");
+            var gtaConflicts = GameGraphicsSettings.DetectConflicts(gtaProfile, gtaPatch);
+            Check(gtaConflicts.Summary.Contains("0xa727e9") &&
+                  gtaConflicts.SettingConflicts.ContainsKey("motion_blur") &&
+                  gtaConflicts.SettingConflicts.ContainsKey("motion_blur_scale"),
+                "Conflict detector flags GTA VI shared 0xa727e9 No Bloom/No lens flare and No Motion Blur overlap");
+
+            var gfxCmd = KytyBridge.Build(eboot, game.TitleId);
+            Check(gfxCmd.Environment.TryGetValue("KYTYPS5_GRAPHICS_SETTINGS", out var gfxEnvPath) &&
+                  gfxEnvPath == GameGraphicsSettings.ConfigPath(game.TitleId, eboot),
+                "Launcher exports shared KYTYPS5_GRAPHICS_SETTINGS path per game");
+
             Console.WriteLine($"{passed} checks passed; {KytyBridge.Options.Count} native settings retained."); return 0;
         }
         catch (Exception e) { Console.Error.WriteLine(e); return 1; }

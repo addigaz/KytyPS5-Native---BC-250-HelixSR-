@@ -17,6 +17,8 @@ scream_title="${KYTY_BC250_TITLE_ID:-}"
 user_spin_pacer="${KYTY_NATIVE_GPU_SPIN_PACER:-}"
 # Capture before the legacy renderer override strip.
 menu_settings="${KYTYPS5_MENU_SETTINGS:-}"
+graphics_settings="${KYTYPS5_GRAPHICS_SETTINGS:-}"
+graphics_smoke="${KYTY_GRAPHICS_SMOKE_TEST:-}"
 unmap_requested="${KYTYPS5_UNMAP_BATCH:-1}"
 ab_trace="${KYTYPS5_UNMAP_AB_TRACE:-0}"
 audio_test="${KYTY_BC250_AUDIO_TEST:-off}"
@@ -532,10 +534,18 @@ if [[ "$launch_game" == 1 && "${KYTYPS5_HDR_MODE:-auto}" != 0 ]]; then
     fi
 fi
 
+# Forward persistent per-game graphics and menu settings to all active Beta 14 backends.
+case "${selected##*/}" in
+    kyty_emulator_native|kyty_emulator_gta_vi|kyty_emulator_archive_compat|kyty_emulator_auto_upscaler|kyty_emulator_astro|kyty_emulator_launcher_taa_fg|kyty_emulator_native_upscaler|kyty_emulator_upscaling)
+        if [[ -n "$menu_settings" ]]; then export KYTY_MENU_SETTINGS="$menu_settings"; fi
+        if [[ -n "$graphics_settings" ]]; then export KYTY_GRAPHICS_SETTINGS="$graphics_settings"; fi
+        if [[ "$graphics_smoke" == "1" ]]; then export KYTY_GRAPHICS_SMOKE_TEST=1; fi
+        ;;
+esac
+
 # Kernel-aware PRT optimization is capability-gated inside the new Neon core.
 case "${selected##*/}" in
     kyty_emulator_native|kyty_emulator_gta_vi|kyty_emulator_archive_compat)
-        if [[ -n "$menu_settings" ]]; then export KYTY_MENU_SETTINGS="$menu_settings"; fi
         export KYTY_NATIVE_GPU_GARLIC=0 KYTY_NATIVE_GPU_KERNEL_PRT_REMAINDER=0 KYTY_NATIVE_HDR_COMPOSITE=0 KYTY_NATIVE_GPU_VA_DEFER=0
         case "$unmap_requested" in 0|1) export KYTY_AMM_UNBIND_BATCH="$unmap_requested";; *) export KYTY_AMM_UNBIND_BATCH=1;; esac
         if [[ "$ab_trace" == 1 ]]; then
@@ -569,7 +579,7 @@ fi
 # The emulator built from Superkeka's 2026-11-13 main (native and the upscaler family) no longer has
 # --shader-optimization-type, which the launcher still sends; it would refuse to start. The older backends keep it.
 case "$(basename -- "$selected")" in
-    kyty_emulator_native|kyty_emulator_native_upscaler|kyty_emulator_auto_upscaler|kyty_emulator_launcher_taa_fg|kyty_emulator_upscaling|kyty_emulator_gta_vi|kyty_emulator_archive_compat)
+    kyty_emulator_native|kyty_emulator_native_upscaler|kyty_emulator_auto_upscaler|kyty_emulator_astro|kyty_emulator_launcher_taa_fg|kyty_emulator_upscaling|kyty_emulator_gta_vi|kyty_emulator_archive_compat)
         args=()
         while (($#)); do
             case "$1" in
