@@ -20,6 +20,7 @@ test -x "$input/AppRun" -a -f "$launcher/KytyPS5.dll" -a -x "$fast" -a -x "$seri
 mkdir -p -- "$app"
 rsync -a --exclude=/proton/ --exclude='/upscalers/HelixSR-*.zip' --exclude='/upscalers/helper/*.dll' \
     --exclude=/runtime/lib/libstdc++.so.6 --exclude=/runtime/lib/libgcc_s.so.1 --exclude=/FILES.sha256 \
+    --exclude=/licenses/Proton-LICENSE --exclude=/licenses/Proton-OFL \
     --exclude=__pycache__/ "$input/" "$app/"
 rsync -a --exclude='*.pdb' "$launcher/" "$app/launcher/"
 for name in AppRun collect-report.py doctor.py import-upscalers.py prepare-runtime.py reference-runtime.py \
@@ -28,7 +29,7 @@ for name in AppRun collect-report.py doctor.py import-upscalers.py prepare-runti
 done
 cp -a -- "$packaging/tributes/." "$app/tributes"
 cp -a -- "$packaging/"{THIRD-PARTY.md,LiberationSerif-OFL.txt} "$app/licenses/"
-cp -a -- "$repo/"{README.md,RELEASE-BUILD.md,SOURCE-PROVENANCE.md,RELEASE-NOTES.md} "$app/"
+cp -a -- "$repo/"{README.md,RELEASE-BUILD.md,SOURCE-PROVENANCE.md,RELEASE-NOTES.md,VALIDATION.md} "$app/"
 cp -a -- "$repo/tools/upscaler-scan/kyty_upscaler_scan/"{game.py,__main__.py} "$app/tools/upscaler-scan/kyty_upscaler_scan/"
 install -m 755 "$fast" "$app/emulator/elf/kyty_emulator_native"
 ln -f -- "$app/emulator/elf/kyty_emulator_native" "$app/emulator/elf/kyty_emulator_gta_vi"
@@ -83,3 +84,5 @@ payload = {
 }
 manifest.write_text(json.dumps(payload, indent=2) + '\n')
 PY
+
+chmod -R go-w,a+rX "$app"
