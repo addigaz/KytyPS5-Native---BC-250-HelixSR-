@@ -64,7 +64,7 @@ Use the same options shown below with `AppRun` in the extracted directory.
 - **Userspace** for the complete candidate imports glibc **2.44**, GLIBCXX **3.4.35**, and CXXABI **1.3.13**. The consolidated fast and serial cores themselves import glibc **2.38**. Compatibility graphics and the MastaG reference route contribute to the higher package floor. The bundle includes .NET and Python.
 - **Desktop and input** use the host display, audio and input services. Use X11 or an Xwayland-enabled session for the launcher. DualSense discovery depends on the system exposing the controller to SDL.
 
-Validation used CachyOS BC-250 kernel `7.3.7-2.469-cachyos-bc250`, glibc 2.44 and Mesa RADV for GFX1013. The tested board reported 40 active compute units, 512 MiB VRAM and 14 GiB GTT. Those are observations from that board. The validation report covers launcher startup, isolated user state, Labwc/Xwayland, headless Gamescope, controller input, archive fixtures and supervised launch handoff. A subsequent isolated GTA VI startup test confirmed native Vulkan HelixSR Model E at 1080p to 4K. Extended gameplay, sustained frame generation, HDR, VRR and optional graphics performance remain unverified. [Validation report](https://github.com/dmorazasanchez/KytyPS5-Native---BC-250-HelixSR-/releases/download/v0.1.0/VALIDATION.md)
+Validation used CachyOS BC-250 kernel `7.3.7-2.469-cachyos-bc250`, glibc 2.44 and Mesa RADV for GFX1013. The tested board reported 40 active compute units, 512 MiB VRAM and 14 GiB GTT. Those are observations from that board. The validation report covers launcher startup, isolated user state, Labwc/Xwayland, headless Gamescope, controller input, archive fixtures and supervised launch handoff. A subsequent isolated startup test confirmed native Vulkan HelixSR Model E at 1080p to 4K. Extended gameplay, sustained frame generation, HDR, VRR and optional graphics performance remain unverified. [Validation report](https://github.com/dmorazasanchez/KytyPS5-Native---BC-250-HelixSR-/releases/download/v0.1.0/VALIDATION.md)
 
 ## Host preparation and memory
 
@@ -198,18 +198,18 @@ A live 0.1.0 test confirmed the native Vulkan Model E network running on AMD BC-
 | --- | --- |
 | Game default / Dynamic | Establish native behavior first; the title controls its render scale when supported. |
 | DLAA / Ultra Quality | Higher internal resolution; may leave insufficient memory or GPU time for frame generation. |
-| Quality | Typically 2560×1440 internal for 4K on the matched GTA profile. |
-| Balanced | Typically 2304×1296 internal for 4K on that profile. |
-| Performance | Typically 1920×1080 internal for 4K on that profile; a sensible starting point for demanding titles. |
+| Quality | Typically 2560×1440 internal for 4K on a compatible title profile. |
+| Balanced | Typically 2304×1296 internal for 4K on compatible profiles. |
+| Performance | Typically 1920×1080 internal for 4K on compatible profiles; a sensible starting point for demanding titles. |
 | Ultra Performance | Lower internal resolution where supported; expect more reconstruction artifacts. |
 
 These are profile-dependent choices, not a universal PS5 render-resolution table. A 4K display, a 4K reconstruction output and native 4K rendering are three different things. Frame generation does not increase the underlying simulation rate. The game's render mode, compositor and TV refresh range all affect what is presented.
 
 ### Native FSR 3.1 frame generation
 
-The frame-generation route is designed to interpolate using depth and motion from the game rather than just doubling identical images. On the matched GTA VI profile, the release uses resolution-aware working buffers (1080p Performance, 1296p Balanced, 1440p Quality), early temporal guides, a 32-phase camera-jitter option, same-frame history-control input and HUD-less pairing where required. It retains a separate native rendering path and does not promise that every frame will have usable guides.
+The frame-generation route is designed to interpolate using depth and motion from the game rather than just doubling identical images. On a matching, version-checked profile, the release uses resolution-aware working buffers (1080p Performance, 1296p Balanced, 1440p Quality), early temporal guides, a 32-phase camera-jitter option, same-frame history-control input and HUD-less pairing where required. It retains a separate native rendering path and does not promise that every frame will have usable guides.
 
-For **PPSA38500 01.002.001 with a verified executable**, the correction menu provides these individual controls (enabled by default in that tuning group):
+On a supported profile with a verified executable, the correction menu provides these individual controls (enabled by default in that tuning group):
 
 | Control | Intended effect |
 | --- | --- |
@@ -285,7 +285,7 @@ The dedicated session allows swap by default. `--disable-session-swap` is an exp
 
 ## Tested games and compatibility
 
-The following covers and gameplay observations are preserved from the previous README. **These are historical tests from earlier development builds, not new 0.1.0 benchmark results.** The current release passed a bounded GTA VI boot/Vulkan reconstruction test; the other commercial titles have not yet been revalidated end-to-end in 0.1.0.
+The following covers and gameplay observations are preserved from the previous README. **These are historical tests from earlier development builds, not new 0.1.0 benchmark results.** End-to-end gameplay validation for the titles listed below remains pending in 0.1.0.
 
 | Game | Historical gameplay observations |
 | --- | --- |
@@ -304,13 +304,12 @@ The following are starting choices from the release's actual title-default JSON 
 | **Demon's Souls** | PPSA01341 / 01.007.000 | Scream assertion recovery requested; earlier versions included recovery/audio and version-specific HDR-pass experiments. |
 | **ASTRO BOT** | PPSA21567 / 01.018.000 (EU) | HLX FSR 4, Performance, FSR 3.1; exact executable matching for manual reconstruction presets. |
 | **Marvel's Wolverine** | PPSA03671 / 01.001.005 | HLX FSR 4, Balanced, 4K, FSR 3.1; previous development work targeted clock timing, shader handling and the opening-area crash. |
-| **Grand Theft Auto VI** | PPSA38500 / 01.002.001 | HLX **DLSS Model E**, Performance, 4K, FSR 3.1, FIFO, native RT requested. The current bounded test confirmed 1080p→4K Vulkan DLSS, with interpolation still unverified in extended play. |
 
 For other title versions, do not assume these choices or patches work; start game-native with frame generation off. Historical observations such as 30 rendered / 60 displayed FPS do not mean this release maintains that rate in every scene.
 
-### GTA VI recommended starting test
+### Recommended starting test for demanding titles
 
-Start with Dmorazasanchez, the consolidated Parallel archive reader, 1080p Performance reconstruction to 4K, and frame generation **Off**. After confirming the game and Vulkan reconstruction are stable, try native FSR 3.1 2× and the default corrections. FIFO is the supplied title default. Balanced and Quality require more resources; compare with FG disabled before increasing render resolution. Verify effective native RT, archive-reader, mapping and reconstruction selections from the log rather than assuming an option saved in the UI is active.
+Start with Dmorazasanchez, the consolidated Parallel archive reader, 1080p Performance reconstruction to 4K, and frame generation **Off**. After confirming the game and Vulkan reconstruction are stable, try native FSR 3.1 2× and the default corrections. Use FIFO as an initial presentation mode, where appropriate. Balanced and Quality require more resources; compare with FG disabled before increasing render resolution. Verify effective native RT, archive-reader, mapping and reconstruction selections from the log rather than assuming an option saved in the UI is active.
 
 If textures load late or disappear, compare the serial archive reader, APR settings and native rendering before changing multiple things. LZ4 is not a universal cure. Current GEM_VA2 kernel research is not part of this release.
 
@@ -439,7 +438,7 @@ The following table is generated from the v0.1.0 `runtime-settings.json` registr
 | `KYTY_NATIVE_GPU_PREP_THREAD` | — | `0`, `1` | **mastag** — Experimental look-ahead translator; upstream observed a stall. |
 | `KYTY_NATIVE_GPU_FLUSH_FIRST` | — | `0`, `1` | **mastag** — Experimental earlier graphics delivery. |
 | `KYTY_NATIVE_GPU_FLUSH_EACH` | — | `0`, `1` | **mastag** — Experimental additional submissions. |
-| `KYTY_NATIVE_GPU_GARLIC` | `0` | `0`, `1` | **dmoraza, mastag** — Experimental GPU-only memory policy; upstream rejected for GTA VI. |
+| `KYTY_NATIVE_GPU_GARLIC` | `0` | `0`, `1` | **dmoraza, mastag** — Experimental GPU-only memory policy; upstream identified compatibility limitations. |
 | `KYTY_NATIVE_GPU_KERNEL_PRT_REMAINDER` | `0` | `0`, `1` | **dmoraza, mastag** — Experimental kernel-aware partial-unmap path. |
 | `KYTY_NATIVE_GPU_PRETOUCH_KB` | — | `16`, `32`, `64`, `128`, `256` | **mastag** — Size of MastaG's experimental pretouch request. |
 
@@ -505,7 +504,7 @@ The launcher uses .NET SDK 10. The optional HLX helper is under [`beta/hlx-helpe
 | Isolation | Different UID/HOME, read-only relocated bundle, spaces/Unicode paths and no network; synthetic startup and writable XDG state checked. |
 | Gamescope | Headless session launch and DualSense discovery; supervised close-on-play/reopen handoff tested with a stub. |
 | HelixSR | Official ZIP digest accepted; mismatched input rejected. Actual Vulkan Model E network subsequently ran at 1080p→4K on BC-250. |
-| GTA VI | Approximately 70-second isolated startup smoke test followed by requested shutdown; no extended performance claim. |
+| Live startup | Approximately 70-second isolated startup smoke test followed by requested shutdown; no extended performance claim. |
 | Provenance | Compatibility link identical; historical source and build records attached. |
 
 **Not established:** extended commercial-game compatibility for 0.1.0, sustained frame interpolation, HDR/VRR stability, cross-distribution validation or identical clean-build reproducibility for all inherited components. See [VALIDATION.md](https://github.com/dmorazasanchez/KytyPS5-Native---BC-250-HelixSR-/releases/download/v0.1.0/VALIDATION.md), [SOURCE-PROVENANCE.md](https://github.com/dmorazasanchez/KytyPS5-Native---BC-250-HelixSR-/releases/download/v0.1.0/SOURCE-PROVENANCE.md), [BUILD-MANIFEST.json](https://github.com/dmorazasanchez/KytyPS5-Native---BC-250-HelixSR-/releases/download/v0.1.0/BUILD-MANIFEST.json) and [ELF-ABI.json](https://github.com/dmorazasanchez/KytyPS5-Native---BC-250-HelixSR-/releases/download/v0.1.0/ELF-ABI.json) for the recorded evidence.
