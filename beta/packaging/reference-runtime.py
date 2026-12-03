@@ -1,5 +1,9 @@
 """Host-native reference engines, with isolated writable game data."""
-import os,sys,shutil,json
+import fcntl
+import json
+import os
+import shutil
+import sys
 from pathlib import Path
 root=Path(__file__).resolve().parent
 family=sys.argv[1]; args=sys.argv[2:]
@@ -8,15 +12,23 @@ if family not in registry["referenceEngines"]:raise SystemExit("Reference engine
 data=Path(os.environ["KYTYPS5_DATA_ROOT"])
 work=data/"reference-runtime"/family
 work.mkdir(parents=True,exist_ok=True)
-for name in ("_SaveData","_PipelineCache","_TempData","_DownloadData","_Trophies","_Patches"):
-    dst=work/name
-    if not dst.exists():
-        src=data/"runtime"/name
-        if name=="_SaveData" and src.is_dir():
-            shutil.copytree(src,dst,symlinks=False)
-        else:dst.mkdir()
-assets=work/"assets"
-if not assets.exists():assets.symlink_to(root/"assets",target_is_directory=True)
+with (work / ".initialize.lock").open("a") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    for name in ("_SaveData", "_PipelineCache", "_TempData", "_DownloadData", "_Trophies", "_Patches"):
+        dst = work / name
+        if not dst.exists():
+            src = data / "runtime" / name
+            if name == "_SaveData" and src.is_dir():
+                shutil.copytree(src, dst, symlinks=False)
+            else:
+                dst.mkdir()
+    assets = work / "assets"
+    # The writable runtime's managed asset copy survives AppImage remounts.
+    target = Path("../../runtime/assets")
+    if assets.is_symlink() and assets.readlink() != target:
+        assets.unlink()
+    if not assets.exists():
+        assets.symlink_to(target, target_is_directory=True)
 # A patch's sidecar may be rewritten by a reference engine: keep that private.
 for i,arg in enumerate(args[:-1]):
     if arg=="--game-patch":
