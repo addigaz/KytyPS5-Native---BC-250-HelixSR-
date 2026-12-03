@@ -11,6 +11,9 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
 #include <mutex>
 #include <string>
 
@@ -79,14 +82,39 @@ void SetCheatMessage(std::string message) {
 const char* MonitoringLabel(int mode) {
 	switch (mode) {
 		case 1: return "FPS";
-		case 2: return "Detailed";
+		case 2: return "Compact";
+		case 3: return "Detailed";
+		case 4: return "Machine";
 		default: return "Off";
 	}
 }
 
 void StepMonitoring(int step) {
-	SetPerformanceOverlayMode((PerformanceOverlayMode() + step + 3) % 3);
+	SetPerformanceOverlayMode((PerformanceOverlayMode() + step + 5) % 5);
 	g_revision.fetch_add(1, std::memory_order_acq_rel);
+}
+
+// The run script passes KYTY_MENU_SETTINGS (~/.config/KytyPS5-Native/menu/<title id>): the upscaler and frame
+// generation chosen on the Upscaling page are written there, and the next start uses them.
+void SaveMenuChoice() {
+	const char* path = std::getenv("KYTY_MENU_SETTINGS");
+	if (path == nullptr || path[0] == '\0') {
+		return;
+	}
+	using namespace NativeUpscaler;
+	static const char* const kUpscaler[] = {"game", "hlx_fsr4", "hlx_dlss_e"};
+	static_assert(std::size(kUpscaler) == static_cast<size_t>(UpscalerKind::Count));
+	const auto  fg  = FrameGen();
+	const char* fgs = fg == FrameGenMode::Off ? "off" : fg == FrameGenMode::Fsr3Dynamic ? "fsr3_dynamic" : "fsr3";
+	std::error_code ec;
+	std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
+	const std::string tmp = std::string(path) + ".new";
+	if (FILE* f = std::fopen(tmp.c_str(), "w")) {
+		std::fprintf(f, "{\"upscaler\":\"%s\",\"framegen\":\"%s\"}\n", kUpscaler[static_cast<int>(CurrentSettings().upscaler)], fgs);
+		if (std::fclose(f) == 0) {
+			std::rename(tmp.c_str(), path);
+		}
+	}
 }
 
 // Upscaling page: the upscaler switches live (next frame). Resolution and preset come from the game's settings in
@@ -97,6 +125,7 @@ void StepUpscaling(int item, int step) {
 		// (Dynamic uses the same memory as 2x and is not offered: development only, KYTY_FRAMEGEN=fsr3_dynamic.)
 		const int n = FrameGen() == FrameGenMode::Fsr3Dynamic ? static_cast<int>(FrameGenMode::Count) : static_cast<int>(FrameGenMode::Fsr3Dynamic);
 		SetFrameGen(static_cast<FrameGenMode>((static_cast<int>(FrameGen()) + (step < 0 ? n - 1 : 1)) % n));
+		SaveMenuChoice();
 		g_revision.fetch_add(1, std::memory_order_acq_rel);
 		return;
 	}
@@ -107,6 +136,7 @@ void StepUpscaling(int item, int step) {
 	const int n = static_cast<int>(UpscalerKind::Count); // Game FSR3 -> HLX FSR 4 -> HLX DLSS (Model E) -> ...
 	s.upscaler  = static_cast<UpscalerKind>((static_cast<int>(s.upscaler) + (step < 0 ? n - 1 : 1)) % n);
 	ApplySettings(s);
+	SaveMenuChoice();
 	g_revision.fetch_add(1, std::memory_order_acq_rel);
 }
 
@@ -294,7 +324,7 @@ void DrawGameMenu(vk::Extent2D extent) {
 	ImGui::SameLine();
 	ImGui::TextDisabled("%s", NativeGpu::PrimaryRendering() ? "native PS5 GPU path" : "Vulkan path");
 	ImGui::Separator();
-	const float row_height = 44.0f * scale;
+	float       row_height = 44.0f * scale; // the patch list uses smaller rows
 	auto        row        = [&](int index, const char* label, const char* value) {
         const bool selected = state.selected == index;
         const ImVec2 start  = ImGui::GetCursorScreenPos();
@@ -342,7 +372,11 @@ void DrawGameMenu(vk::Extent2D extent) {
             row(UpItemBack, "Back", nullptr);
             ImGui::Separator();
             ImGui::PushFont(nullptr, 16.0f * scale);
-            if (level >= 0 && size.first != 0 && target.first != 0 && target.first != output.first) {
+            uint32_t rw = 0, rh = 0, ow = 0, oh = 0;
+            if (CompletedCompositeSize(rw, rh, ow, oh)) {
+                std::snprintf(ratio, sizeof(ratio), "%s: %u x %u -> %u x %u (%.2fx)",
+                              PresetName(s.preset), rw, rh, ow, oh, static_cast<double>(ow) / rw);
+            } else if (level >= 0 && size.first != 0 && target.first != 0 && target.first != output.first) {
                 std::snprintf(ratio, sizeof(ratio), "%s: %u x %u -> %u x %u (%.2fx), scaled to %u x %u", PresetName(s.preset), size.first,
                               size.second, target.first, target.second, static_cast<double>(target.first) / size.first, output.first,
                               output.second);
@@ -372,6 +406,7 @@ void DrawGameMenu(vk::Extent2D extent) {
                                    s.output_h);
             }
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.72f, 0.28f, 1.0f)); // amber
+            if (RenderSizeRestart()!=0) ImGui::TextWrapped("Restart the game to apply the selected render resolution.");
             ImGui::TextWrapped("Warning: changing the upscaler during play restarts it and can crash the system on the BC-250 when memory is "
                                "tight (with frame generation in particular). Choose it in the launcher before starting the game.");
             ImGui::PopStyleColor();
@@ -385,8 +420,31 @@ void DrawGameMenu(vk::Extent2D extent) {
         const auto cheats = Loader::GamePatch::ListCheats();
         if (cheats.empty())
             ImGui::TextDisabled("%s", Loader::GamePatch::CheatStatus().c_str());
-        for (size_t index = 0; index < cheats.size(); ++index) {
-            const auto& c = cheats[index];
+        // A patch file can hold more patches than fit on the screen (28 in one we use): only the rows that fit are
+        // drawn, the window follows the selection, and a bar on the right shows where it is in the list.
+        const int   total   = static_cast<int>(cheats.size()) + 1; // the patches and Back
+        row_height          = 34.0f * scale;
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {12.0f * scale, 4.0f * scale});
+        ImGui::PushFont(nullptr, 19.0f * scale);
+        const float spacing = 4.0f * scale;
+        const float fixed   = 290.0f * scale;                       // title, header, hint lines, the note, padding
+        const int   fit     = std::max(3, static_cast<int>((display.y * 0.92f - fixed) / (row_height + spacing)));
+        const int   shown   = std::min(total, fit);
+        static int  first   = 0;
+        if (state.selected < first) first = state.selected;
+        if (state.selected >= first + shown) first = state.selected - shown + 1;
+        first = std::clamp(first, 0, total - shown);
+        ImGui::PushFont(nullptr, 16.0f * scale);
+        if (first > 0)
+            ImGui::TextDisabled("^ %d more above", first);
+        ImGui::PopFont();
+        const float list_top = ImGui::GetCursorScreenPos().y;
+        for (int index = first; index < first + shown; ++index) {
+            if (index == total - 1) {
+                row(index, "Back", nullptr);
+                continue;
+            }
+            const auto& c = cheats[static_cast<size_t>(index)];
             // Applied is what is running; enabled is saved for the next launch.
             std::string value;
             if (c.applied != c.enabled) {
@@ -396,9 +454,26 @@ void DrawGameMenu(vk::Extent2D extent) {
             } else {
                 value = c.applied ? "ON  ACTIVE" : "OFF";
             }
-            row(static_cast<int>(index), c.name.c_str(), value.c_str());
+            row(index, c.name.c_str(), value.c_str());
         }
-        row(static_cast<int>(cheats.size()), "Back", nullptr);
+        const float list_bottom = ImGui::GetCursorScreenPos().y - spacing;
+        if (shown < total) {
+            // the scroll bar, in the window's right padding
+            const float x     = ImGui::GetWindowPos().x + ImGui::GetWindowSize().x - 12.0f * scale;
+            const float track = list_bottom - list_top;
+            const float thumb = std::max(track * static_cast<float>(shown) / static_cast<float>(total), 12.0f * scale);
+            const float y     = list_top + (track - thumb) * static_cast<float>(first) / static_cast<float>(total - shown);
+            auto*       draw  = ImGui::GetWindowDrawList();
+            draw->AddRectFilled({x - 2.0f * scale, list_top}, {x + 2.0f * scale, list_bottom}, IM_COL32(255, 255, 255, 30),
+                                2.0f * scale);
+            draw->AddRectFilled({x - 3.0f * scale, y}, {x + 3.0f * scale, y + thumb}, IM_COL32(170, 200, 255, 200), 3.0f * scale);
+        }
+        ImGui::PushFont(nullptr, 16.0f * scale);
+        if (first + shown < total)
+            ImGui::TextDisabled("v %d more below", total - first - shown);
+        ImGui::PopFont();
+        ImGui::PopFont();
+        ImGui::PopStyleVar();
         ImGui::Separator();
         ImGui::PushFont(nullptr, 16.0f * scale);
         const auto message = CheatMessage();

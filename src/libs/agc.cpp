@@ -6061,8 +6061,8 @@ static void submit_dcb(uint32_t* dcb, uint32_t size_in_dwords, uint32_t queue = 
 		// runs after the DCB's GPU work, when the title may already have requested the next flips: its
 		// waits for a flip count only the requests made before this submission.
 		const uint64_t flip_watermark = g_renderer->GetVideoOut().NextFlipRequestId();
-		Libs::Graphics::NativeGpu::ShadowEnqueue(dcb, size_in_dwords, queue, [flip_watermark](std::span<const uint32_t> commands) {
-			g_renderer->GetGpu().Submit(commands, flip_watermark);
+		Libs::Graphics::NativeGpu::ShadowEnqueue(dcb, size_in_dwords, queue, [flip_watermark, dcb](std::span<const uint32_t> commands) {
+			g_renderer->GetGpu().Submit(commands, flip_watermark, commands.data() != dcb);
 		});
 		return;
 	}
@@ -6187,9 +6187,9 @@ static void submit_acb(uint32_t queue, uint32_t* acb, uint32_t size_in_dwords) {
 
 	EXIT_IF(g_renderer == nullptr);
 	if (Libs::Graphics::NativeGpu::ShadowThreaded()) {
-		Libs::Graphics::NativeGpu::ShadowEnqueue(acb, size_in_dwords, queue, [queue](std::span<const uint32_t> commands) {
+		Libs::Graphics::NativeGpu::ShadowEnqueue(acb, size_in_dwords, queue, [queue, acb](std::span<const uint32_t> commands) {
 			if (!commands.empty()) {
-				g_renderer->GetGpu().SubmitCompute(queue, commands);
+				g_renderer->GetGpu().SubmitCompute(queue, commands, commands.data() != acb);
 			}
 		});
 		return;

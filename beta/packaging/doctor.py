@@ -19,7 +19,13 @@ def report():
             vendor, device = (p / 'vendor').read_text().strip(), (p / 'device').read_text().strip()
             devices.append(vendor + ':' + device)
         except OSError: pass
-    check('BC-250 GPU', any(x in ('0x1002:0x13fe', '0x1002:0x13f9') for x in devices), ', '.join(devices) or 'No GPU in this environment')
+    flags=''
+    try: flags=next(line.split(':',1)[1] for line in Path('/proc/cpuinfo').read_text().splitlines() if line.startswith('flags'))
+    except (OSError,StopIteration): pass
+    required={'avx','avx2','bmi1','bmi2','fma','f16c','movbe','abm','xsave','sse4_2'}
+    missing=required-set(flags.split())
+    check('x86-64-v3 CPU', not missing, 'supported' if not missing else 'missing: '+', '.join(sorted(missing)))
+    check('BC-250 GPU', any(x in ('0x1002:0x13fe', '0x1002:0x13f9', '0x1002:0x13da') for x in devices), ', '.join(devices) or 'No GPU in this environment')
     # Active compute units, from the KFD topology (simd_count / simd_per_cu). The PS5 has 36; the BC-250's 40 (36 or 38 on
     # some boards) need the patched amdgpu with bc250_cc_write_mode=3, else 24 are active and the GPU has ~60% of the speed.
     cus = 0
@@ -30,9 +36,8 @@ def report():
                 cus = max(cus, int(kv['simd_count']) // int(kv['simd_per_cu']))
         except (OSError, ValueError): pass
     data['active_compute_units'] = cus
-    check('Compute units >= 36', cus >= 36, f'{cus} active' + ('' if cus >= 36 else
-          ' (the stock amdgpu enables 24; install the patched amdgpu and run --prepare-system, then reboot)') if cus else
-          'no KFD GPU node (no /dev/kfd or amdgpu not loaded)')
+    data['notes'].append(f'Active compute units: {cus}' if cus else 'Active compute units unavailable (check KFD)')
+    if cus and cus < 36: data['warnings'].append('Fewer than 36 active compute units; check the board and driver. Do not force unsupported units.')
     nodes = glob.glob('/dev/dri/renderD*')
     check('DRM render access', any(os.access(p, os.R_OK|os.W_OK) for p in nodes), ', '.join(nodes) or 'No render nodes')
     check('KFD access', os.access('/dev/kfd', os.R_OK|os.W_OK), '/dev/kfd')
@@ -40,7 +45,7 @@ def report():
     for name, path in [('GTT page limit','/sys/module/ttm/parameters/pages_limit'), ('AMDGPU scheduler','/sys/module/amdgpu/parameters/sched_policy'), ('VM update mode','/sys/module/amdgpu/parameters/vm_update_mode'), ('CWSR','/sys/module/amdgpu/parameters/cwsr_enable')]:
         try: data['notes'].append(name + ': ' + Path(path).read_text().strip())
         except OSError: pass
-    if any(device in ('0x1002:0x13fe', '0x1002:0x13da') for device in devices):
+    if any(device in ('0x1002:0x13fe', '0x1002:0x13f9', '0x1002:0x13da') for device in devices):
         # Match nativeDefaults.cpp: patched AMDGPU supplies its VM/wave-save setup.
         patched = Path('/sys/module/amdgpu/parameters/bc250_gfx_queues').exists()
         expected = {'sched_policy': '2'} if patched else {
@@ -70,6 +75,23 @@ def report():
                 except OSError: have = 'unavailable'
                 if have != value:
                     data['warnings'].append(f'amdgpu {name}={have}; the tested setting is {value}. Fix: run --prepare-system, then reboot.')
+        def param(name):
+            try: return Path('/sys/module/amdgpu/parameters', name).read_text().strip()
+            except OSError: return ''
+        data['notes'].append('PRT remainder support: ' + ('available (not used by Beta 12 defaults)' if param('bc250_prt_remainder') in ('Y','1') else 'not detected; retaining pre-split workaround'))
+        for name, recommended in (('bc250_fault_prefault','16'), ('bc250_gfx_queues','2'), ('bc250_tlb_flush_type','0')):
+            value=param(name)
+            if value:
+                data['notes'].append(f'amdgpu.{name}={value}')
+                if value != recommended: data['warnings'].append(f'amdgpu.{name}={value}; tested value is {recommended}. Do not force unsupported settings.')
+        data['notes'].append('Batched TLB capability: '+('available; experimental path left disabled' if param('bc250_va_defer_tlb_flush') in ('1','Y') else 'not detected'))
+        try:
+            if Path('/sys/module/zswap/parameters/enabled').read_text().strip() in ('Y','1'):
+                shrinker=Path('/sys/module/zswap/parameters/shrinker_enabled').read_text().strip()
+                data['notes'].append('zswap shrinker: '+shrinker)
+                if shrinker in ('Y','1'):
+                    data['warnings'].append('zswap shrinker may write cold pages to disk; optional --install-helper --disable-zswap-shrinker (system-wide policy).')
+        except OSError: pass
         governors = ('cyan-skillfish-governor-smu', 'cyan-skillfish-governor', 'cyan-skillfish-governor-tt', 'oberon-governor')
         try:
             running = [g for g in governors if subprocess.run(['systemctl', 'is-active', '--quiet', g + '.service'],
@@ -88,7 +110,7 @@ def report():
     bundle = Path(__file__).resolve().parent
     data_root = Path(os.environ.get('KYTYPS5_DATA_ROOT', str(Path.home() / '.local/share/KytyPS5-Beta')))
     up = data_root / 'upscalers/dlls'
-    fsr4 = (up / 'hlx/amd_fidelityfx_upscaler_dx12.dll').is_file() or (bundle / 'upscalers/HelixSR-3.2.0.zip').is_file()
+    fsr4 = (up / 'hlx/amd_fidelityfx_upscaler_dx12.dll').is_file() or (bundle / 'upscalers/HelixSR-3.4.1.zip').is_file()
     data['notes'].append('HLX FSR 4: ' + ('ready' if fsr4 else 'missing (package incomplete)'))
     data['notes'].append('HLX DLSS: ' + ('ready' if (up / 'hlx-dlss/helixsr.dll').is_file() else 'not built (optional: --setup-helix-dlss)'))
     try:
@@ -97,7 +119,7 @@ def report():
     except (OSError, subprocess.SubprocessError): lossless = ''
     data['notes'].append('Lossless Scaling frame generation: ' + ('ready (' + lossless + ')' if lossless else
                          'needs your Lossless.dll (install Lossless Scaling from Steam, or --setup-lossless /path/to/Lossless.dll)'))
-    data['notes'].append('PS5 Minimal Mode: ' + ('installed' if Path('/var/lib/kyty-beta-system/session/ps5-minimal-control').is_file() else 'not installed (optional: --install-gaming-mode)'))
+    data['notes'].append('PS5 Gaming Mode (Gamescope): ' + ('installed' if Path('/var/lib/kyty-beta-system/session/ps5-minimal-control').is_file() else 'not installed (optional: --install-gaming-mode)'))
     data['ok'] = all(c['ok'] for c in data['checks'])
     return data
 

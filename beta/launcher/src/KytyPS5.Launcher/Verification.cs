@@ -36,7 +36,11 @@ internal static class Verification
             Check(Game.Scan(settings).Count == 1, "Nested library scan deduplicates installs");
             settings.ExcludedGames.Add(eboot); Check(Game.Scan(settings).Count == 0, "Excluded games remain excluded");
             Check(KytyBridge.Options.Select(o => o.Id).Distinct().Count() == KytyBridge.Options.Count, "All native setting IDs are unique");
-            Check(KytyBridge.Options.Count == 76 && KytyBridge.Options.Any(o => o.Id == "upscale_preset"), "Complete native settings manifest including upscaling");
+            Check(KytyBridge.Options.Count == 77 && KytyBridge.Options.Any(o => o.Id == "upscale_preset") && KytyBridge.Options.Any(o => o.Id == "archive_reader"), "Complete native settings manifest including upscaling");
+            Check(KytyBridge.Build(eboot, game.TitleId).Environment["KYTYPS5_ARCHIVE_READER"] == "fast", "Fast archive reader is the default");
+            KytyBridge.Save(game.TitleId, eboot, new Dictionary<string, string> { ["archive_reader"] = "compatibility" });
+            Check(KytyBridge.Build(eboot, game.TitleId).Environment["KYTYPS5_ARCHIVE_READER"] == "compatibility", "Serial archive fallback is selectable");
+            KytyBridge.Save(game.TitleId, eboot, new Dictionary<string, string> { ["archive_reader"] = "fast" });
             foreach (var hdr in new[] { "auto", "1", "0" })
             {
                 if (hdr != "auto") KytyBridge.Save(game.TitleId, eboot, new Dictionary<string, string> { ["hdr"] = hdr });
@@ -156,6 +160,16 @@ internal static class Verification
             Check(reopenedPanel.Children.OfType<Avalonia.Controls.CheckBox>().Single().IsChecked == false, "Saved cheat state reopens correctly");
             File.WriteAllText(patch, """{"id":"PPSA26344","version":"01.000.000","mods":[]}""");
             Check(!KytyBridge.PatchMatchesGame(patch, eboot, game.TitleId), "Wrong cheat version rejected");
+            var xmlPatch = Path.Combine(root, "fixture.xml");
+            File.WriteAllText(xmlPatch, """<Patch><TitleID><ID>PPSA26344</ID></TitleID><Metadata Name="Test" AppVer="02.002.000" AppElf="eboot.bin"><PatchList><Line Type="bytes" Address="0x400100" Value="90" /></PatchList></Metadata></Patch>""");
+            Check(KytyBridge.PatchMatchesGame(xmlPatch, eboot, game.TitleId), "Matching XML patch accepted");
+            File.WriteAllText(xmlPatch, """<Patch><TitleID><ID>PPSA00000</ID></TitleID><Metadata Name="Test" AppVer="02.002.000"/></Patch>""");
+            Check(!KytyBridge.PatchMatchesGame(xmlPatch, eboot, game.TitleId), "Wrong XML title rejected");
+            var menuPath=KytyBridge.ProfileFile(game.TitleId,eboot)+".menu.json";
+            File.WriteAllText(menuPath, """{"upscaler":"hlx_dlss_e","framegen":"fsr3"}""");
+            Check(KytyBridge.Load(game.TitleId,eboot)["upscaler"]=="hlx_dlss_e" && KytyBridge.Load(game.TitleId,eboot)["framegen"]=="fsr3", "In-game choices persist for the same game");
+            KytyBridge.Save(game.TitleId,eboot,new Dictionary<string,string>{{"upscaler","game"},{"framegen","off"}});
+            Check(!File.Exists(menuPath) && KytyBridge.Load(game.TitleId,eboot)["upscaler"]=="game", "Explicit launcher save supersedes menu choices");
             KytyBridge.Save(game.TitleId, eboot, new Dictionary<string, string> { ["KYTY_NATIVE_GPU_PM4_MODE"] = "fast", ["keymap"] = "Cross=Space\nCircle=B", ["extraArguments"] = "--test\nargument with spaces", ["KYTY_NATIVE_GPU_SKIP_PS"] = "0x208a8e100" });
             command = KytyBridge.Build(eboot, game.TitleId);
             Check(command.Arguments.Contains("argument with spaces") && command.Arguments.Count(a => a == "--keymap") == 2, "Custom arguments and controller mappings preserved without a shell");

@@ -13,21 +13,27 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <map>
+#include <functional>
 #include <string>
+#include <string_view>
+#include <unordered_map>
 
 #define HLX_MSABI __attribute__((ms_abi))
 
 struct NgxParams {
+	struct StringHash {
+		using is_transparent = void;
+		size_t operator()(std::string_view sv) const noexcept { return std::hash<std::string_view> {}(sv); }
+	};
 	struct Value {
 		int       type = 0; // 1 integer, 2 floating point, 3 pointer
 		long long i    = 0;
 		double    d    = 0;
 		void*     p    = nullptr;
 	};
-	void* const*                 vtbl;
-	std::map<std::string, Value> values;
-	unsigned                     logged = 0;
+	void* const*                                                             vtbl;
+	std::unordered_map<std::string, Value, StringHash, std::equal_to<void>> values;
+	unsigned                                                                 logged = 0;
 
 	void Note(int slot, const char* op, const char* name, bool found) {
 		if (logged < 160 && name != nullptr) {
@@ -35,10 +41,25 @@ struct NgxParams {
 			printf("NGX_PARAM slot=%d %s %s%s\n", slot, op, name, found ? "" : " (absent)");
 		}
 	}
-	void Num(const char* n, long long i, double d, int type) { values[n] = {type, i, d, nullptr}; }
-	void Ptr(const char* n, void* p) { values[n] = {3, 0, 0, p}; }
+	void Num(const char* n, long long i, double d, int type) {
+		const std::string_view sv(n);
+		if (auto it = values.find(sv); it != values.end()) {
+			it->second = {type, i, d, nullptr};
+		} else {
+			values.emplace(std::string(sv), Value {type, i, d, nullptr});
+		}
+	}
+	void Ptr(const char* n, void* p) {
+		const std::string_view sv(n);
+		if (auto it = values.find(sv); it != values.end()) {
+			it->second = {3, 0, 0, p};
+		} else {
+			values.emplace(std::string(sv), Value {3, 0, 0, p});
+		}
+	}
 	const Value* Find(const char* n) const {
-		auto it = values.find(n);
+		if (n == nullptr) return nullptr;
+		auto it = values.find(std::string_view(n));
 		return it == values.end() ? nullptr : &it->second;
 	}
 };
@@ -149,6 +170,7 @@ struct HlxDlss {
 		                      : ratio > 1.0f ? NVSDK_NGX_PerfQuality_Value_UltraQuality
 		                                     : NVSDK_NGX_PerfQuality_Value_DLAA;
 		auto& p = params;
+		p.values.reserve(64);
 		p.Num(NVSDK_NGX_Parameter_CreationNodeMask, 1, 1, 1);
 		p.Num(NVSDK_NGX_Parameter_VisibilityNodeMask, 1, 1, 1);
 		p.Num(NVSDK_NGX_Parameter_Width, rw, rw, 1);
@@ -159,6 +181,16 @@ struct HlxDlss {
 		p.Num(NVSDK_NGX_Parameter_DLSS_Feature_Create_Flags, flags, flags, 1);
 		p.Num(NVSDK_NGX_Parameter_DLSS_Enable_Output_Subrects, 0, 0, 1);
 		p.Num("FSR.createFlags", ffx_flags, ffx_flags, 1); // the FidelityFX create flags, raw, as Scaler forwards them
+		p.Num(NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Width, rw, rw, 1);
+		p.Num(NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Height, rh, rh, 1);
+		p.Num(NVSDK_NGX_Parameter_DLSS_Exposure_Scale, 1, 1.0, 2);
+		p.Num("FSR.cameraNear", 0, 1e30, 2);
+		p.Num("FSR.cameraFar", 0, 0.1, 2);
+		p.Num("FSR.cameraFovAngleVertical", 0, 1.0, 2);
+		p.Num("FSR.viewSpaceToMetersFactor", 0, 1.0, 2);
+		p.Num("HelixSR.Upscale.Input.API", 0, 0, 1);
+		p.Num("HelixSR.Upscale.MaskOff", 0, 0, 1);
+		p.Num("FSR.dispatchFlags", 0, 0, 1);
 		// Model E for every mode (HelixSR 3.2.0 has only Model E; 3.2.1 adds K through the same hints).
 		for (const char* hint: {NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_DLAA, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Quality,
 		                        NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Balanced, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Performance,
@@ -194,22 +226,10 @@ struct HlxDlss {
 		p.Num(NVSDK_NGX_Parameter_MV_Scale_X, 0, mv_scale[0], 2);
 		p.Num(NVSDK_NGX_Parameter_MV_Scale_Y, 0, mv_scale[1], 2);
 		p.Num(NVSDK_NGX_Parameter_Reset, reset ? 1 : 0, reset ? 1 : 0, 1);
-		p.Num(NVSDK_NGX_Parameter_Width, rw, rw, 1);
-		p.Num(NVSDK_NGX_Parameter_Height, rh, rh, 1);
-		p.Num(NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Width, rw, rw, 1);
-		p.Num(NVSDK_NGX_Parameter_DLSS_Render_Subrect_Dimensions_Height, rh, rh, 1);
 		p.Num(NVSDK_NGX_Parameter_DLSS_Pre_Exposure, 0, pre_exposure > 0 ? pre_exposure : 1.0f, 2);
-		p.Num(NVSDK_NGX_Parameter_DLSS_Exposure_Scale, 1, 1.0, 2);
 		p.Num(NVSDK_NGX_Parameter_FrameTimeDeltaInMsec, 0, frame_ms, 2);
 		p.Num(NVSDK_NGX_Parameter_Sharpness, 0, sharpness, 2);
 		p.Num("FSR.frameTimeDelta", 0, frame_ms, 2);
-		p.Num("FSR.cameraNear", 0, 1e30, 2); // not in the verified contract (as for HLX FSR 4)
-		p.Num("FSR.cameraFar", 0, 0.1, 2);
-		p.Num("FSR.cameraFovAngleVertical", 0, 1.0, 2);
-		p.Num("FSR.viewSpaceToMetersFactor", 0, 1.0, 2);
-		p.Num("HelixSR.Upscale.Input.API", 0, 0, 1); // FidelityFX conventions (the title's FSR3 numbers, unchanged)
-		p.Num("HelixSR.Upscale.MaskOff", 0, 0, 1);
-		p.Num("FSR.dispatchFlags", 0, 0, 1);
 		return eval(list, handle, &params, nullptr);
 	}
 };

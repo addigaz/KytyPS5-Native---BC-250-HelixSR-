@@ -15,6 +15,10 @@ fg_mode="${KYTY_SHARP_FG_MODE:-off}"
 scream_requested="${KYTY_DEMONS_SCREAM_ASSERT_RECOVERY:-0}"
 scream_title="${KYTY_BC250_TITLE_ID:-}"
 user_spin_pacer="${KYTY_NATIVE_GPU_SPIN_PACER:-}"
+# Capture before the legacy renderer override strip.
+menu_settings="${KYTYPS5_MENU_SETTINGS:-}"
+unmap_requested="${KYTYPS5_UNMAP_BATCH:-1}"
+ab_trace="${KYTYPS5_UNMAP_AB_TRACE:-0}"
 audio_test="${KYTY_BC250_AUDIO_TEST:-off}"
 audio_binary="$bundle_root/emulator/kyty_emulator_audio"
 case "$fg_mode" in off|fixed|adaptive) ;; *) fg_mode=off ;; esac
@@ -184,7 +188,7 @@ if [[ "$up_build" == "1" && "$mode" == upstream && -f "$astro_root/astro-manual.
     done
     if [[ -f "$astro_root/astro-manual.json" ]]
     then
-        [[ -x "$astro_binary" ]] || { echo 'Astro manual executable is missing' >&2; exit 2; }
+        [[ -x "$astro_binary" ]] || { echo '[Kyty launcher] Astro backend missing; using native backend.' >&2; astro_binary="$upstream"; }
         astro_manual=1
         up_profile="$astro_root/astro-manual.json"
         if [[ "$up_kind" != game ]]; then
@@ -270,14 +274,30 @@ if [[ "$mode" == upstream && "$content_title" == PPSA38500 && -x "$gta_binary" &
         fi
         # These are the native mapping and streaming settings used in the CachyOS gameplay tests.
         export KYTY_NATIVE_GPU_VA_EXPLICIT=1 KYTY_NATIVE_GPU_VA_DEFER=0 KYTY_NATIVE_GPU_PRESPLIT_EXACT=1
-        export KYTY_APR_HOST_ARCHIVE=1 KYTY_APR_ARCHIVE_CACHE=1 KYTY_APR_LOOKAHEAD=4
-        export KYTY_AMM_SKIP_RESERVED_UNMAP=1 KYTY_AMM_RENDERER_BATCH=1 KYTY_AMM_SKIP_PRESENT_DRAIN=1
-        export KYTY_NATIVE_GPU_STREAM_VM_RENEW=1 KYTY_NATIVE_GPU_VM_COMPLETION=0 KYTY_NATIVE_GPU_VM_UNLOCKED_WAIT=0
+        export KYTY_APR_HOST_ARCHIVE=1 KYTY_APR_ARCHIVE_CACHE=1 KYTY_APR_LOOKAHEAD=2 KYTY_APR_ARCHIVE_COPY_ONCE=1
+        export KYTY_AMM_UNBIND_BATCH=1 KYTY_ACM_ASYNC=1 KYTY_ACM_TWO_LEVEL=1 KYTY_ACM_STATS=0
+        export KYTY_NATIVE_GPU_REGISTER_ONCE=1 KYTY_NATIVE_GPU_PACK_RESTORE=1 KYTY_NATIVE_GPU_TYPED_BASE_ELISION=1
+        export KYTY_PM4_FLAT_REUSE=0 KYTY_QUIET_PLAY=1
+        export KYTY_GTA_TAA_MASK=1 KYTY_HLX_EARLY_GUIDES=1 KYTY_HLX_DESPECKLE=1 KYTY_UPSCALER_COMPOSITE_KEEP_TAA=0
+        export KYTY_APR_FADVISE=random KYTY_ZAR_FADVISE=random KYTY_DUALSENSE_BT_HAPTICS=0
+        # Apply the large tested direct-memory budget only to the BC-250 with sufficient GTT.
+        for dev in /sys/class/drm/card*/device; do
+            if [[ "$(cat "$dev/vendor" 2>/dev/null || true)" == 0x1002 && "$(cat "$dev/device" 2>/dev/null || true)" == 0x13fe ]]; then
+                gtt=$(cat "$dev/mem_info_gtt_total" 2>/dev/null || echo 0)
+                if [[ "$gtt" =~ ^[0-9]+$ ]] && ((gtt >= 14336*1024*1024)); then export KYTY_DIRECT_MEMORY_MB=12800; fi
+            fi
+        done
         export KYTY_NATIVE_GPU_SHADER_SCAN=0
         export KYTY_SAVEDATA_TRANSACTIONS=1
         if [[ "$up_kind" != game && "$fg_mode" == off && ( "$up_fg" == auto || "$up_fg" == fsr3 || "$up_fg" == fsr3_dynamic ) ]]; then
             up_fg=fsr3
-            export KYTY_FRAMEGEN_WORKING_HEIGHT=1440
+            case "$up_preset" in
+                performance) export KYTY_FRAMEGEN_WORKING_HEIGHT=1080 KYTY_FRAMEGEN_GUIDE_HEIGHT=1080 ;;
+                *) export KYTY_FRAMEGEN_WORKING_HEIGHT=1440 KYTY_FRAMEGEN_GUIDE_HEIGHT=1440 ;;
+            esac
+            export KYTY_FRAMEGEN_REQUIRE_HUDLESS=1 KYTY_FRAMEGEN_OPTICAL_FLOW_DIVISOR=2
+            export KYTY_FRAMEGEN_MV_CHECK=0 KYTY_FRAMEGEN_MV_DEPTH_BOUNDARY=0 KYTY_FRAMEGEN_MV_NO_ZERO=0
+            export KYTY_FRAMEGEN_RGBA8_HUD_GUARD=1
         else
             up_fg=off
         fi
@@ -354,6 +374,13 @@ PY
         echo "[Kyty launcher] Marvel's Wolverine: this copy's executable is not the one the package's upscaler profile was tested with; the game keeps its own upscaler." >&2
     fi
 fi
+if [[ "$up_state" == "available" && "${KYTYPS5_SAFE_LAUNCH:-0}" == 1 ]]; then
+    up_state=unknown
+    up_build=0
+    up_kind=game
+    up_fg=off
+    unset KYTY_RENDER_PRESET_PATCH
+fi
 if [[ "$up_state" == "available" ]]; then
     selected="$auto_binary"
     if [[ -n "$gta_profile" ]]; then selected="$gta_binary";
@@ -365,7 +392,7 @@ if [[ "$up_state" == "available" ]]; then
     if [[ "$fg_mode" == off && ( "$up_fg" == off || ( -n "$up_fg" && "$up_fg_state" == available ) ) ]]; then export KYTY_FRAMEGEN="$up_fg"; fi
     auto_logs="$beta_data/logs"
     mkdir -p "$auto_logs"
-    export KYTY_NATIVE_UPSCALER_LOG="$auto_logs/frontend-$(date +%Y%m%d-%H%M%S).jsonl"
+    if [[ "${KYTYPS5_DIAGNOSTICS:-0}" == 1 ]]; then export KYTY_NATIVE_UPSCALER_LOG="$auto_logs/frontend-$(date +%Y%m%d-%H%M%S).jsonl"; fi
 # Without a profile (scanner unavailable or failed): the previous rule, Ghost of Yotei and its validated build.
 elif [[ -z "$up_profile" && "$up_build" == "1" && "$mode" == "upstream" && "$content_title" == "PPSA26344" && -x "$upscaler_binary" ]]; then
     selected="$upscaler_binary"
@@ -409,7 +436,7 @@ export KYTY_HLX_HOME="$beta_data/upscalers" KYTY_HLX_PROTON="$bundle_root/proton
 hlx_fsr4_dll="$beta_data/upscalers/dlls/hlx/amd_fidelityfx_upscaler_dx12.dll"
 hlx_dlss_dll="$beta_data/upscalers/dlls/hlx-dlss/helixsr.dll"
 if [[ "${KYTY_UPSCALER:-game}" == hlx_dlss_e && ! -f "$hlx_dlss_dll" ]]; then
-    echo '[Kyty launcher] HLX DLSS is not built on this PC (run AppRun --setup-helix-dlss); using HLX FSR 4 for this launch.' >&2
+    echo '[Kyty launcher] Optional DLSS network is not prepared; using bundled HLX FSR 4. Run Setup Helix DLSS once if desired.' >&2
     export KYTY_UPSCALER=hlx_fsr4
 fi
 if [[ "${KYTY_UPSCALER:-game}" == hlx_* || "${KYTY_UPSCALER:-game}" == auto ]] && [[ ! -f "$hlx_fsr4_dll" ]]; then
@@ -419,6 +446,29 @@ if [[ "${KYTY_UPSCALER:-game}" == hlx_* || "${KYTY_UPSCALER:-game}" == auto ]] &
         unset KYTY_RENDER_PRESET_PATCH KYTY_FRAMEGEN_WORKING_HEIGHT
         export KYTY_FRAMEGEN=off
     fi
+fi
+# KYL4 is a codec extension, not a title or a filename convention.
+archive_codec=
+archive_game= prev=
+for arg in "$@"; do
+    if [[ "$prev" == --game ]]; then archive_game="$arg"; break; fi
+    prev="$arg"
+done
+if [[ -n "$archive_game" ]]; then
+    archive_codec="$(python3 -I "$bundle_root/prepare-runtime.py" --archive-codec "$archive_game")" || archive_codec=
+fi
+if [[ "$archive_codec" == kyl4 && "$selected" != "$upstream" && "$selected" != "$gta_binary" ]]; then
+    echo '[Kyty launcher] KYL4 requires the consolidated backend; legacy title-specific routes have not been tested with KYL4.' >&2
+    selected="$upstream"
+fi
+if [[ "${KYTYPS5_ARCHIVE_READER:-fast}" == compatibility && ( "$selected" == "$upstream" || "$selected" == "$gta_binary" ) ]]; then
+    selected="$bundle_root/emulator/kyty_emulator_archive_compat"
+fi
+# Safe launch bypasses optional title-specific injection; still supports both archive codecs.
+if [[ "${KYTYPS5_SAFE_LAUNCH:-0}" == 1 ]]; then
+    selected="$bundle_root/emulator/kyty_emulator_archive_compat"
+    export KYTY_UPSCALER=game KYTY_FRAMEGEN=off
+    unset KYTY_RENDER_PRESET_PATCH KYTY_UPSCALER_PROFILE
 fi
 # Keep the legacy backends launchable when a profile enables the newer ray-tracing option.
 # An activity is an explicit launch request, so report when the chosen backend cannot open it.
@@ -482,6 +532,18 @@ if [[ "$launch_game" == 1 && "${KYTYPS5_HDR_MODE:-auto}" != 0 ]]; then
     fi
 fi
 
+# Kernel-aware PRT optimization is capability-gated inside the new Neon core.
+case "${selected##*/}" in
+    kyty_emulator_native|kyty_emulator_gta_vi|kyty_emulator_archive_compat)
+        if [[ -n "$menu_settings" ]]; then export KYTY_MENU_SETTINGS="$menu_settings"; fi
+        export KYTY_NATIVE_GPU_GARLIC=0 KYTY_NATIVE_GPU_KERNEL_PRT_REMAINDER=0 KYTY_NATIVE_HDR_COMPOSITE=0 KYTY_NATIVE_GPU_VA_DEFER=0
+        case "$unmap_requested" in 0|1) export KYTY_AMM_UNBIND_BATCH="$unmap_requested";; *) export KYTY_AMM_UNBIND_BATCH=1;; esac
+        if [[ "$ab_trace" == 1 ]]; then
+            export KYTY_NATIVE_GPU_FLIP_TRACE=1 KYTY_FRAMEGEN_TIMING=1 KYTY_AMM_STATS=1
+        fi
+        printf '[Kyty launcher] Unmap batching=%s; A/B tracing=%s\n' "$unmap_requested" "$ab_trace" >&2
+        ;;
+esac
 if [[ "$dry_run" == "1" ]]; then
     printf 'Profile: %s\nExecutable: %s\nLossless Scaling frame generation: %s\nNative frame generation: %s\n' "$mode" "$selected" "$fg_mode" "${KYTY_FRAMEGEN:-off}"
     printf 'Upscaler profile: %s (upscaler %s, frame generation %s)\n' "${up_profile:-none}" "${up_state:-n/a}" "${up_fg_state:-n/a}"
@@ -507,7 +569,7 @@ fi
 # The emulator built from Superkeka's 2026-11-13 main (native and the upscaler family) no longer has
 # --shader-optimization-type, which the launcher still sends; it would refuse to start. The older backends keep it.
 case "$(basename -- "$selected")" in
-    kyty_emulator_native|kyty_emulator_native_upscaler|kyty_emulator_auto_upscaler|kyty_emulator_launcher_taa_fg|kyty_emulator_upscaling|kyty_emulator_gta_vi)
+    kyty_emulator_native|kyty_emulator_native_upscaler|kyty_emulator_auto_upscaler|kyty_emulator_launcher_taa_fg|kyty_emulator_upscaling|kyty_emulator_gta_vi|kyty_emulator_archive_compat)
         args=()
         while (($#)); do
             case "$1" in
@@ -520,5 +582,15 @@ case "$(basename -- "$selected")" in
 esac
 if [[ "$launch_game" == 1 && -n "${KYTYPS5_LABWC_CONFIG:-}" ]]; then
     "$bundle_root/bin/python3" -I "$bundle_root/session-hdr.py" "$session_hdr"
+fi
+# Desktop: preserve the caller's environment, stdout and lifetime with a transient scope.
+# Dedicated Gaming Mode already runs in a system service with MemorySwapMax=0.
+# If a user manager is unavailable, do not refuse to launch. Never retry a failed game.
+if [[ "$launch_game" == 1 && "${KYTYPS5_SWAP:-0}" != 1 && "${PS5_MINIMAL_SESSION:-0}" != 1 ]] &&
+   command -v systemd-run >/dev/null && [[ -r /sys/fs/cgroup/cgroup.controllers ]]; then
+    if systemd-run --user --scope --quiet -p MemorySwapMax=0 /bin/sh -c 'p=$(cut -d: -f3 /proc/self/cgroup); test "$(cat "/sys/fs/cgroup$p/memory.swap.max" 2>/dev/null)" = 0' >/dev/null 2>&1; then
+        exec systemd-run --user --scope --quiet -p MemorySwapMax=0 -- "$selected" "$@"
+    fi
+    echo '[Kyty launcher] User swap-limited scope unavailable; launching normally.' >&2
 fi
 exec "$selected" "$@"

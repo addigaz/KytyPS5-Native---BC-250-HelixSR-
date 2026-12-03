@@ -82,6 +82,7 @@ struct TitleProfile {
 	float    taa_jitter_sign[2] {1.0f, 1.0f};
 	float    taa_mv_sign = -1.0f;   // motion vectors in UV units, current minus previous: FSR's scale is -render size
 	bool     taa_display_mirror_x = false; // final composite reverses X; FG's colour, guides and jitter use display coordinates
+	bool     taa_has_startup_presets = false;
 	bool     taa_startup_presets = false; // the launcher applied the profile's render constants before title initialization
 	uint64_t taa_composite_hash = 0; // optional lower-resolution scene/UI composite to replace with HLX's output
 	Path     taa_composite_scene;
@@ -96,6 +97,9 @@ struct TitleProfile {
 	uint32_t taa_composite_consts_ptr = 0;   // pointer to the constants in the table
 	uint32_t taa_composite_consts_bytes = 0; // copied constants size
 	uint32_t taa_composite_scene_format = 71; // the scene's texture format (GTA VI: 50, 2_10_10_10 UNORM)
+	uint64_t taa_composite_hash_hdr = 0;
+	uint32_t taa_composite_scene_format_hdr = 0;
+	bool taa_composite_ldr_hdr = false;
 	bool     taa_composite_ldr = false;      // the scene is display-referred (after tone mapping): no HDR, no auto exposure
 	std::vector<uint32_t> taa_composite_counts {4}; // the composite draw's vertex count(s) (DeS 4, GTA VI 3)
 	float    taa_near = 0.1f, taa_far = 10000.0f, taa_fov = 1.0f;
@@ -276,6 +280,7 @@ inline TitleProfile LoadTaaBlock(TitleProfile p, const Json* r, bool static_rout
 	if (const Json* mirror = JGet(t, "display_mirror_x"); mirror != nullptr && mirror->is_boolean()) {
 		p.taa_display_mirror_x = mirror->get<bool>();
 	}
+	p.taa_has_startup_presets = JGet(t, "startup_render_presets") != nullptr;
 	const char* preset_plan = std::getenv("KYTY_RENDER_PRESET_PATCH");
 	p.taa_startup_presets = preset_plan != nullptr && *preset_plan != '\0' &&
 	                        JGet(t, "startup_render_presets") != nullptr;
@@ -313,6 +318,19 @@ inline TitleProfile LoadTaaBlock(TitleProfile p, const Json* r, bool static_rout
 				}
 				if (p.taa_composite_counts.empty()) p.taa_composite_counts = {3};
 			}
+            // Experimental HDR: only a calibrated named shader and explicit opt-in.
+            const char* hdr_enabled = std::getenv("KYTY_NATIVE_HDR_COMPOSITE");
+            if (hdr_enabled && hdr_enabled[0]=='1') {
+                if (const Json* hdr = JGet(composite, "hdr"); hdr && hdr->is_object()) {
+                    uint64_t fmt=0;
+                    const std::string hh=JStr(JGet(hdr,"shader_hash"));
+                    if (!hh.empty() && JU64(JGet(hdr,"scene_format"),&fmt) && fmt>0 && fmt<128) {
+                        p.taa_composite_hash_hdr=std::strtoull(hh.c_str(),nullptr,16);
+                        p.taa_composite_scene_format_hdr=static_cast<uint32_t>(fmt);
+                        if (const Json* d=JGet(hdr,"display_referred"); d && d->is_boolean()) p.taa_composite_ldr_hdr=d->get<bool>();
+                    }
+                }
+            }
 			p.taa_composite_hash = std::strtoull(hash.c_str(), nullptr, 16);
 		}
 	}

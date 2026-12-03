@@ -9,6 +9,8 @@
 #include <array>
 #include <cmath>
 #include <map>
+#include <mutex>
+#include <unordered_map>
 #include <vector>
 
 namespace Libs::Controller::DualSenseHaptics {
@@ -22,12 +24,29 @@ struct Stream {
 	SDL_AudioDeviceID           device     = 0;
 	uint64_t                    next_check = 0;
 	std::vector<float>          buffer;
+	// KYTY_DUALSENSE_BT_HAPTICS=0: the motors' last values and when they were sent (rate limit).
+	uint16_t                    motor_low  = 0;
+	uint16_t                    motor_high = 0;
+	uint64_t                    motor_ms   = 0;
+	bool                        motor_logged = false;
 };
 
 namespace {
 
 constexpr int      FRAME_BYTES  = 4 * sizeof(float);
 constexpr uint32_t MAX_QUEUE_MS = 80;
+// KYTY_DUALSENSE_BT_HAPTICS=0: a DualSense on Bluetooth gets no haptic audio (report 0x39, ~47 large reports a second, more
+// than some Bluetooth links carry: BlueZ drops the controller, bluez#2431). Its haptics drive the rumble motors instead, at
+// most every MOTOR_MIN_MS, and its speaker port is refused, so the pad speaker's sound plays on the main output (as when
+// no DualSense takes it, audio.cpp). USB is unchanged.
+constexpr uint64_t MOTOR_MIN_MS = 50;
+bool BluetoothHapticsOff() {
+	static const bool off = [] {
+		const char* v = SDL_getenv("KYTY_DUALSENSE_BT_HAPTICS");
+		return v != nullptr && v[0] == '0' && v[1] == '\0';
+	}();
+	return off;
+}
 Common::Mutex      g_mutex;
 int                g_controller      = -1;
 int                g_haptics_streams = 0;
@@ -139,6 +158,29 @@ void CloseDevice(Stream* stream) {
 			}
 		}
 	}
+}
+
+// Whether a gamepad instance is a DualSense. SDL_GetGamepadTypeForID looks the pad's GUID up in SDL's mapping table (string
+// compares under the joystick lock): asked on every audio push that was ~2% of a core on the audio output thread, also with
+// no pad behind the id. An instance id names one connection and SDL never hands it out again, so a pad SDL knows keeps its
+// answer; an id with no pad yet is asked again after 2 s.
+bool IsDualSenseId(int controller) {
+	struct Known {
+		bool     ps;
+		uint64_t until;
+	};
+	static std::mutex                     mutex;
+	static std::unordered_map<int, Known> known;
+	const uint64_t                        now = SDL_GetTicks();
+	std::lock_guard                       lock(mutex);
+	if (const auto it = known.find(controller); it != known.end() && now < it->second.until) {
+		return it->second.ps;
+	}
+	const auto id   = static_cast<SDL_JoystickID>(controller);
+	const auto type = SDL_GetGamepadTypeForID(id);
+	const bool ps   = type == SDL_GAMEPAD_TYPE_PS5;
+	known[controller] = Known {ps, type != SDL_GAMEPAD_TYPE_UNKNOWN ? UINT64_MAX : now + 2000};
+	return ps;
 }
 
 bool IsWireless(int controller) {
@@ -326,8 +368,19 @@ uint64_t Queue(Stream* stream, int controller, const void* data, uint32_t frames
 	if (frames == 0) {
 		return 0;
 	}
-	if (!stream->speaker &&
-	    SDL_GetGamepadTypeForID(static_cast<SDL_JoystickID>(controller)) != SDL_GAMEPAD_TYPE_PS5) {
+	const bool is_dualsense = IsDualSenseId(controller);
+	const bool bt_motors = is_dualsense && BluetoothHapticsOff() && IsWireless(controller);
+	if (bt_motors && !stream->motor_logged) {
+		stream->motor_logged = true;
+		LOGF("DualSenseHaptics: Bluetooth haptic audio off (KYTY_DUALSENSE_BT_HAPTICS=0), %s\n",
+		     stream->speaker ? "speaker muted" : "rumble motors instead");
+	}
+	if (bt_motors && stream->speaker) {
+		CloseDevice(stream);
+		stream->next_check = 0;
+		return 0;
+	}
+	if (!stream->speaker && (!is_dualsense || bt_motors)) {
 		CloseDevice(stream);
 		stream->next_check = 0;
 		// Non-DualSense pads have no haptic audio path: approximate it with the rumble motors.
@@ -345,10 +398,24 @@ uint64_t Queue(Stream* stream, int controller, const void* data, uint32_t frames
 		const auto to_motor = [](float v) {
 			return static_cast<uint16_t>(std::clamp(v * 2.0f, 0.0f, 1.0f) * 65535.0f);
 		};
+		const uint16_t low  = to_motor(peak[0]);
+		const uint16_t high = to_motor(peak[1]);
+		if (bt_motors) {
+			// Nonzero values at most every MOTOR_MIN_MS (the newest block wins); one zero when it goes silent.
+			const auto now    = SDL_GetTicks();
+			const bool silent = low == 0 && high == 0;
+			const bool was_on = stream->motor_low != 0 || stream->motor_high != 0;
+			if (silent ? !was_on : now - stream->motor_ms < MOTOR_MIN_MS) {
+				return static_cast<uint64_t>(frames) * 1000000 / stream->freq;
+			}
+			stream->motor_low  = low;
+			stream->motor_high = high;
+			stream->motor_ms   = now;
+		}
 		SDL_LockJoysticks();
 		if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(controller));
 		    pad != nullptr) {
-			(void) SDL_RumbleGamepad(pad, to_motor(peak[0]), to_motor(peak[1]), 100);
+			(void) SDL_RumbleGamepad(pad, low, high, bt_motors ? 150 : 100);
 		}
 		SDL_UnlockJoysticks();
 		return static_cast<uint64_t>(frames) * 1000000 / stream->freq;
@@ -414,7 +481,7 @@ uint64_t Queue(Stream* stream, int controller, const void* data, uint32_t frames
 }
 
 bool SetVibration(int controller, uint8_t large_motor, uint8_t small_motor, uint32_t duration_ms) {
-	if (SDL_GetGamepadTypeForID(static_cast<SDL_JoystickID>(controller)) != SDL_GAMEPAD_TYPE_PS5) {
+	if (!IsDualSenseId(controller)) {
 		return false;
 	}
 	Common::LockGuard lock(g_mutex);

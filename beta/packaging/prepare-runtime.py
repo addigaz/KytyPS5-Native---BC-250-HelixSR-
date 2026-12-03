@@ -6,15 +6,37 @@ from pathlib import Path
 bundle = Path(os.environ['KYTYPS5_BUNDLE_ROOT'])
 data = Path(os.environ['KYTYPS5_DATA_ROOT'])
 
+def sync_bundled_directory(source, target):
+    """Refresh managed data across AppImage remounts; never overwrite user-owned real directories."""
+    stamp=target.parent / ('.' + target.name + '-bundle-version')
+    version=(bundle/'VERSION').read_text().strip()
+    lock=target.parent / ('.' + target.name + '-bundle.lock')
+    with lock.open('a') as f:
+        fcntl.flock(f,fcntl.LOCK_EX)
+        if target.is_dir() and not target.is_symlink() and not stamp.exists():
+            return  # user-owned directory
+        if target.is_dir() and not target.is_symlink() and stamp.exists() and stamp.read_text().strip()==version:
+            return
+        with tempfile.TemporaryDirectory(dir=target.parent) as temp:
+            staged=Path(temp)/target.name
+            shutil.copytree(source,staged,symlinks=True)
+            if target.is_symlink():target.unlink()
+            if target.exists():
+                old=Path(temp)/'old'
+                target.rename(old)
+                try:staged.rename(target)
+                except OSError:
+                    old.rename(target)
+                    raise
+            else:staged.rename(target)
+        stamp.write_text(version+'\n')
+
 def initialize():
     root = data / 'runtime'
     for name in ('_SaveData', '_PipelineCache', '_TempData', '_DownloadData', '_Trophies', '_Patches'):
         (root / name).mkdir(parents=True, exist_ok=True)
     assets = root / 'assets'
-    if assets.is_symlink() and assets.resolve() != (bundle / 'assets').resolve(): assets.unlink()
-    if not assets.exists():
-        try: assets.symlink_to(bundle / 'assets', target_is_directory=True)
-        except FileExistsError: pass
+    sync_bundled_directory(bundle / 'assets', assets)
     for f in (bundle / 'patches').glob('*.json'):
         try:
             with (root / '_Patches' / f.name).open('x') as target: target.write(f.read_text())
@@ -40,8 +62,7 @@ def initialize():
     for name in ('logs', 'upscalers/logs/ngx', 'upscalers/cache/hlx-game/vkd3d', 'upscalers/cache/hlx-game/mesa', 'astro'):
         (data / name).mkdir(parents=True, exist_ok=True)
     helper = data / 'upscalers/helper'
-    if helper.is_symlink() and helper.resolve() != (bundle / 'upscalers/helper').resolve(): helper.unlink()
-    if not helper.exists(): helper.symlink_to(bundle / 'upscalers/helper', target_is_directory=True)
+    sync_bundled_directory(bundle / 'upscalers/helper', helper)
     try: install_hlx_fsr4()
     except (OSError, zipfile.BadZipFile, KeyError) as error:
         # Never block a game over this: the selector falls back to the game's own upscaler.
@@ -82,10 +103,15 @@ def install_hlx_fsr4():
 def gta_profile(scan):
     """Bind the pre-calibrated GTA VI profile to the scanned executable."""
     profiles = bundle / 'upscalers' / 'title-profiles'
-    name = 'PPSA38500-01.002.001-4a8b2d1dc72d'
     try:
         scan = Path(scan)
         actual = json.loads(scan.read_text())['game']
+        if actual['title_id'] != 'PPSA38500' or actual['version'] != '01.002.001':
+            return
+        sha = actual['sha256']
+        if sha not in ('4a8b2d1dc72d7f8320b98a61293cd9a0aad3a99d61b375e4a99e436afc13f3b1', 'f32c890c6adfd788ef3ec01035498dc3a3f4c6d4a93098e321091de68c078772'):
+            return
+        name = 'PPSA38500-01.002.001-' + sha[:12]
         template = profiles / (name + '.json')
         expected = json.loads(template.read_text())['game']
         if any(actual[key] != expected[key] for key in ('title_id', 'version', 'sha256')):
@@ -93,15 +119,12 @@ def gta_profile(scan):
         dest = scan.parent / (name + '.tested.json')
         for source, target in ((profiles / (name + '.calibration.json'), dest.with_suffix('.calibration.json')),
                                (template, dest)):
-            if target.is_file():
+            if target.is_file() and target.read_bytes() == source.read_bytes():
                 continue
             with tempfile.TemporaryDirectory(dir=scan.parent) as tmp:
                 staged = Path(tmp) / target.name
                 shutil.copyfile(source, staged)
-                try:
-                    target.hardlink_to(staged)
-                except FileExistsError:
-                    pass
+                staged.replace(target)
         if dest.is_file():
             print(dest)
     except (OSError, ValueError, KeyError, TypeError):
@@ -235,6 +258,17 @@ def astro(game_arg):
         (dest / f.name).write_text(json.dumps(obj, indent=2) + '\n')
     print(dest)
 
+def archive_codec(game_arg):
+    path = Path(game_arg.split('!/', 1)[0])
+    try:
+        if path.suffix.lower() != '.zar' or not path.is_file(): return
+        with path.open('rb') as f:
+            f.seek(-8, 2)
+            footer = f.read(8)
+        if footer == bytes.fromhex('4b594c34169f52d6'): print('kyl4')
+        elif footer == bytes.fromhex('61bf3a01169f52d6'): print('zstd')
+    except OSError: return
+
 def title(game_arg):
     path = Path(game_arg.split('!/', 1)[0])
     try:
@@ -257,6 +291,7 @@ if __name__ == '__main__':
     if sys.argv[1:] == ['--init']: initialize()
     elif len(sys.argv) == 3 and sys.argv[1] == '--astro': astro(sys.argv[2])
     elif len(sys.argv) == 3 and sys.argv[1] == '--title': title(sys.argv[2])
+    elif len(sys.argv) == 3 and sys.argv[1] == '--archive-codec': archive_codec(sys.argv[2])
     elif len(sys.argv) == 3 and sys.argv[1] == '--gta-profile': gta_profile(sys.argv[2])
     elif sys.argv[1:] == ['--mako-config']: mako_config()
     elif sys.argv[1:] == ['--lossless']: print(lossless_dll() or '')

@@ -9,6 +9,8 @@ SESSION_LOADER = '/lib64/ld-linux-x86-64.so.2'
 p = argparse.ArgumentParser(description=__doc__)
 p.add_argument('action', choices=['--install-helper','--install-gaming-mode','--uninstall-system']) if False else None
 p.add_argument('--install-helper', action='store_true')
+p.add_argument('--disable-zswap-shrinker', action='store_true', help='Opt in to the system-wide zswap shrinker setting; restored on uninstall')
+p.add_argument('--allow-session-swap', action='store_true', help='Allow swapping in the dedicated Gamescope session')
 p.add_argument('--install-gaming-mode', action='store_true')
 p.add_argument('--uninstall-system', action='store_true')
 p.add_argument('--payload', type=Path)
@@ -25,33 +27,11 @@ launcher = (a.launcher or source / 'AppRun').resolve()
 if any(c in str(launcher) for c in '\n\r%'): p.error('Launcher path cannot contain newlines or percent signs')
 
 def select_session_tools():
-    labwc = Path('/usr/bin/labwc')
-    if os.access(labwc, os.X_OK):
-        try:
-            help_text = subprocess.check_output([str(labwc), '--help'], text=True, stderr=subprocess.STDOUT, timeout=5)
-            if '--session' not in help_text:
-                labwc = SESSION_TOOLS / 'labwc'
-        except (OSError, subprocess.SubprocessError):
-            labwc = SESSION_TOOLS / 'labwc'
-    else:
-        labwc = SESSION_TOOLS / 'labwc'
-    xdotool = Path('/usr/bin/xdotool')
-    if not os.access(xdotool, os.X_OK):
-        xdotool = SESSION_TOOLS / 'xdotool'
-    return {'labwc': labwc, 'xdotool': xdotool}
+    return {'gamescope': Path('/usr/bin/gamescope')}
 
 session_tools = select_session_tools() if a.install_gaming_mode else {}
-bundled_tools = [name for name, path in session_tools.items() if path.parent == SESSION_TOOLS]
+bundled_tools = []
 session_payload = source / 'system/session-runtime'
-
-def host_wayland_client():
-    # Keep the client ABI aligned with the host Mesa loaded by bundled labwc.
-    for directory in ('/usr/lib', '/usr/lib64', '/usr/lib/x86_64-linux-gnu'):
-        library = Path(directory) / 'libwayland-client.so.0'
-        if library.is_file():
-            return library
-    raise RuntimeError('Bundled labwc requires the host libwayland-client.so.0 alongside host Mesa')
-
 
 def write_generated(dest, content, mode):
     if mode is None:
@@ -65,6 +45,8 @@ def generated_files():
     files = {}
     def add(path, content, mode=0o644): files[str(path)] = (content.encode() if isinstance(content,str) else content, mode)
     if a.install_helper:
+        if a.disable_zswap_shrinker and Path('/sys/module/zswap/parameters/shrinker_enabled').exists():
+            add('/etc/tmpfiles.d/kyty-beta-zswap.conf', '# Kyty Beta: optional system-wide zswap shrinker policy\nw /sys/module/zswap/parameters/shrinker_enabled - - - - N\n')
         add(SYSTEM / 'kyty-lodhw', (source / 'system/kyty-lodhw').read_bytes(), 0o755)
         add('/etc/systemd/system/kyty-lodhw.service', '[Unit]\nDescription=Kyty BC-250 GPU helper (beta)\nAfter=systemd-udev-settle.service\nWants=systemd-udev-settle.service\n[Service]\nType=simple\nExecStart=' + str(SYSTEM) + '/kyty-lodhw /run/kyty-lodhw.sock ' + str(account.pw_gid) + '\nRestart=on-failure\nRestartSec=2\n[Install]\nWantedBy=multi-user.target\n')
     if a.install_gaming_mode:
@@ -75,13 +57,6 @@ def generated_files():
                 if file.is_file():
                     add(SESSION_TOOLS / file.relative_to(session_payload), file.read_bytes(),
                         0o755 if file.stat().st_mode & 0o111 else 0o644)
-        if 'labwc' in bundled_tools:
-            # A manifest-owned symlink follows SteamOS library updates.
-            add(SESSION_TOOLS / 'egl-compat/libwayland-client.so.0',
-                str(host_wayland_client()), None)
-            wrapper = (session_payload / 'labwc').read_text().replace(
-                '--library-path "$base/lib"', '--library-path "$base/egl-compat:$base/lib"')
-            add(SESSION_TOOLS / 'labwc', wrapper, 0o755)
         if Path('/usr/lib/systemd/system/systemd-userdbd.service').is_file():
             add('/etc/systemd/system/ps5-minimal-session.service.d/10-keep-userdbd.conf',
                 '[Unit]\nRequires=systemd-userdbd.service\nAfter=systemd-userdbd.service\n')
@@ -104,11 +79,12 @@ def generated_files():
                 text = text.replace('    run("/usr/lib/steamos/steam-set-session", "plasma.desktop")', '    if Path("/usr/lib/steamos/steam-set-session").is_file():\n        run("/usr/lib/steamos/steam-set-session", "plasma.desktop")')
             if f.name == 'ps5-minimal.pam' and not Path('/etc/pam.d/system-local-login').exists():
                 text = text.replace('system-local-login', 'system-auth')
+            if f.name == 'ps5-minimal-session.service' and not a.allow_session_swap:
+                text = text.replace('[Service]\n', '[Service]\nMemorySwapMax=0\n',1)
             if f.name.endswith(('.service','.timer','.target')):
                 target = Path('/etc/systemd/system') / f.name
             elif f.name == 'ps5-minimal.pam': target = Path('/etc/pam.d/ps5-minimal')
             elif f.name == 'dbus-session.conf': target = Path('/etc/ps5-minimal/dbus-session.conf')
-            elif f.name == 'rc.xml': target = Path('/etc/ps5-minimal/labwc/rc.xml')
             else: target = SYSTEM / 'session' / f.name
             add(target, text, 0o755 if target.parent == SYSTEM / 'session' else 0o644)
         add(SYSTEM / 'launch-user', '#!/usr/bin/env bash\nexec ' + shlex.quote(str(launcher)) + ' "$@"\n', 0o755)
@@ -124,27 +100,21 @@ def generated_files():
 def host_preflight():
     if not launcher.is_file() or not os.access(launcher, os.X_OK): raise RuntimeError('Keep the launcher/AppImage in a permanent executable location: ' + str(launcher))
     if a.install_gaming_mode:
-        required = ['Xwayland','dbus-run-session','pipewire','pipewire-pulse','wireplumber','pkexec','systemctl','loginctl']
+        required = ['gamescope','Xwayland','dbus-run-session','pipewire','pipewire-pulse','wireplumber','pkexec','systemctl','loginctl']
         missing = [n for n in required if not shutil.which(n)]
         if missing: raise RuntimeError('Minimal session dependencies missing: ' + ', '.join(missing) + '. Use the desktop/Steam Game Mode launch path until these are installed.')
         version = subprocess.check_output(['systemctl','--version'], text=True).split()[1]
         if int(version) < 256: raise RuntimeError('Minimal session needs systemd >= 256 for user-light PAM sessions')
         if not Path('/etc/pam.d/system-local-login').exists() and not Path('/etc/pam.d/system-auth').exists(): raise RuntimeError('No supported PAM login account policy found')
-        if 'labwc' in bundled_tools:
-            host_wayland_client()
-        for name in bundled_tools:
-            tool = session_payload / 'bin' / name
-            if not tool.is_file() or not (session_payload / name).is_file():
-                raise RuntimeError(f'Bundled session runtime is incomplete: {name}')
-            try:
-                subprocess.check_output(
-                    [SESSION_LOADER, '--library-path', str(session_payload / 'lib'), '--list', str(tool)],
-                    stderr=subprocess.STDOUT, text=True, timeout=10)
-            except subprocess.CalledProcessError as error:
-                raise RuntimeError(f'Bundled {name} cannot load on this host: {error.output.strip()}') from error
+        help_text = subprocess.run(['/usr/bin/gamescope','--help'], capture_output=True, text=True, timeout=10)
+        help_text = help_text.stdout + help_text.stderr
+        for flag in ('--backend', '--expose-wayland', '--xwayland-count', '--adaptive-sync'):
+            if flag not in help_text: raise RuntimeError('Host Gamescope does not support '+flag)
 
 def main():
     if not any((a.install_helper,a.install_gaming_mode,a.uninstall_system)): p.error('Choose an action')
+    if a.disable_zswap_shrinker and not a.install_helper: p.error('--disable-zswap-shrinker requires --install-helper')
+    if a.allow_session_swap and not a.install_gaming_mode: p.error('--allow-session-swap requires --install-gaming-mode')
     if a.dry_run:
         files = generated_files() if not a.uninstall_system else {}
         if a.output:
@@ -168,6 +138,12 @@ def main():
                 dest.unlink(missing_ok=True)
                 shutil.copy2(entry['backup'], dest, follow_symlinks=False)
             else: dest.unlink(missing_ok=True)
+        param=Path('/sys/module/zswap/parameters/shrinker_enabled')
+        previous=manifest.get('zswap_shrinker_previous')
+        if previous in ('Y','N') and param.exists():
+            try:
+                if param.read_text().strip()=='N': param.write_text(previous+'\n')
+            except OSError as exc: print('Could not restore live zswap setting: '+str(exc))
         subprocess.run(['systemctl','daemon-reload'], check=True)
         if manifest.get('helper_was_enabled'): subprocess.run(['systemctl','enable','kyty-lodhw.service'], check=True)
         if manifest.get('helper_was_active'): subprocess.run(['systemctl','start','kyty-lodhw.service'], check=True)
@@ -194,6 +170,16 @@ def main():
         write_generated(temporary, content, mode)
         os.chown(temporary, 0, 0, follow_symlinks=False)
         temporary.replace(dest)
+    if a.install_helper and a.disable_zswap_shrinker:
+        param=Path('/sys/module/zswap/parameters/shrinker_enabled')
+        if param.exists():
+            before=param.read_text().strip()
+            if 'zswap_shrinker_previous' not in manifest:
+                manifest['zswap_shrinker_previous']=before
+                manifest_file.write_text(json.dumps(manifest,indent=2)+'\n')
+            param.write_text('N\n')
+            print('Opt-in zswap shrinker disabled; system policy recorded for uninstall.')
+        else: print('No zswap shrinker switch on this kernel; unchanged.')
     subprocess.run(['systemctl','daemon-reload'], check=True)
     if a.install_helper:
         subprocess.run(['systemctl','enable','kyty-lodhw.service'], check=True)

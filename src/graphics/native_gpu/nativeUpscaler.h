@@ -62,6 +62,8 @@ std::pair<uint32_t, uint32_t> OutputSize();           // the title's output (its
 // The upscaler's own output: HLX's output resolution setting with a fixed preset at 4K output (then scaled into
 // the title's output), else OutputSize().
 std::pair<uint32_t, uint32_t> TargetSize();
+// Last successful final-composite Helix dispatch; independent of the title TAA texture.
+bool CompletedCompositeSize(uint32_t& rw, uint32_t& rh, uint32_t& ow, uint32_t& oh);
 std::string                   Status(); // one line for the menu
 
 bool Enabled();
@@ -70,6 +72,8 @@ bool Enabled();
 void CaptureHost(uint64_t pc, uint64_t frame, uint64_t packet);
 // A TAA title's profile (adapter taa_paths_v1) is loaded: the translator calls TaaCapture at every DISPATCH_DIRECT.
 bool TaaWanted();
+// Lock-free fast filter before copying COMPUTE_USER_DATA_0..15 in the translator's DISPATCH_DIRECT hot path.
+bool TaaDispatchInterested(uint64_t shader, bool compute_ring = false);
 // From the translator at a DISPATCH_DIRECT (gfx ring), before TakeBoundary: `packet` its guest address, `shader` the
 // compute program, `ud` COMPUTE_USER_DATA_0..15 (bit i of `ud_have`: register i was written). When the shader is the
 // profile's TAA pass, its inputs are read through the profile's paths and queued for TakeBoundary.
@@ -95,6 +99,7 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 // draw of `count` vertices can be that composite.
 uint32_t CompositeUserData();
 bool     CompositeDrawCount(uint32_t count);
+bool     CompositeShaderMatch(uint64_t ps);
 // Startup TAA presets: upscale the post-processed scene at its final UI composite.
 // Returns a boundary to execute before that draw and a private replacement for PS user data CompositeUserData():+1.
 bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud_have,
@@ -178,6 +183,9 @@ void     FgNoteFlip(int index);
 // VideoOut, as it copies display buffer `index` for a flip: that flip's boundary (0: none known).
 uint64_t FgFlipBoundary(int index);
 // VideoOut, as the title registers a display buffer.
+// videoOut: whether the title was told its display is HDR (picks the profile's HDR final composite pass).
+void NoteTitleHdr(bool hdr);
+int RenderSizeRestart();
 void FgAddDisplayBuffer(uint64_t addr, uint64_t size);
 // The translator, before each draw: whether to report colour targets (frame generation is on, buffers are known).
 bool FgWatchDisplay();

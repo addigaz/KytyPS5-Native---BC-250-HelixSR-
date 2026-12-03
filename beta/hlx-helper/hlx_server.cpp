@@ -26,6 +26,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <sys/un.h>
 #include <sched.h>
 #include <unistd.h>
@@ -53,7 +54,14 @@ using DestroyFn  = ffxReturnCode_t(__attribute__((ms_abi)) *)(ffxContext*, const
 // ---- Wire format (shared with nativeUpscaler.cpp) ----------------------------------------------
 constexpr uint32_t kLayoutMagic = 0x314c484bu; // "KHL1"
 constexpr uint32_t kFrameMagic  = 0x3146484bu; // "KHF1"
+constexpr uint32_t kPrepMagic   = 0x3150484bu; // "KHP1" (record command list ahead of GPU EOP; no reply)
+constexpr uint32_t kGoMagic     = 0x3147484bu; // "KHG1" (execute pre-recorded command list or cancel)
 constexpr uint32_t kDoneMagic   = 0x3144484bu; // "KHD1"
+struct GoMsg {
+	uint32_t magic;
+	uint32_t cancel; // 0 = execute & reply Done; 1 = discard prepared list (no reply)
+	uint64_t id;
+};
 enum : uint32_t { kColor, kDepth, kMotion, kReactive, kComposition, kOutput, kRegions };
 struct WireRegion {
 	uint64_t offset;
@@ -95,6 +103,25 @@ static double Now() {
 	timespec t {};
 	clock_gettime(CLOCK_MONOTONIC, &t);
 	return t.tv_sec * 1e3 + t.tv_nsec * 1e-6;
+}
+// Keep the HLX server thread at top CPU clock (uclamp_min = 1024, same as Kyty's DirectPresent/Worker)
+// so waking after ~30 ms idle between frames does not pay a P-state ramp delay on the critical path.
+static void RunAtTopClock() {
+	if (const char* v = getenv("KYTY_UCLAMP"); v != nullptr && strcmp(v, "0") == 0) return;
+#ifdef SYS_sched_setattr
+	struct {
+		uint32_t size, policy;
+		uint64_t flags;
+		int32_t  nice;
+		uint32_t priority;
+		uint64_t runtime, deadline, period;
+		uint32_t util_min, util_max;
+	} attr {};
+	attr.size     = sizeof(attr);
+	attr.flags    = 0x18u | 0x20u; // SCHED_FLAG_KEEP_ALL | SCHED_FLAG_UTIL_CLAMP_MIN
+	attr.util_min = 1024;
+	syscall(SYS_sched_setattr, 0, &attr, 0);
+#endif
 }
 static void Check(HRESULT h, const char* what) {
 	if (FAILED(h)) {
@@ -254,6 +281,7 @@ struct WineVk {
 
 int main(int argc, char** argv) {
 	setvbuf(stdout, nullptr, _IONBF, 0);
+	RunAtTopClock();
 	const char* sock_path = getenv("KYTY_HLX_SOCKET");
 	if ((argc != 2 && argc != 3) || !sock_path) {
 		printf("usage: KYTY_HLX_SOCKET=/path hlx_server.exe.so <HLX FSR 4 DLL> [<HLX DLSS helixsr.dll>] (Windows paths)\n");
@@ -330,11 +358,10 @@ int main(int argc, char** argv) {
 	if (!adapter) return 6;
 	ID3D12Device* dev = nullptr;
 	Check(D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&dev)), "device");
-	// KYTY_HLX_QUEUE=compute (2026-11-28): the upscaler runs on a compute queue (vkd3d: a Vulkan compute queue, an
-	// amdgpu compute ring) instead of the direct queue, which shares the graphics ring with the title's native stream:
-	// there the frame's FSR 4 job waited behind the title's command submission before it could start (1.1-1.3 ms a
-	// frame on the BC-250, GTA VI). Everything this helper records (timestamps, one resolve, the FFX dispatch) is
-	// legal on a compute list. Default: the direct queue, as before.
+	// Default to direct queue: NativeSubmitter runs guest GFX at AMDGPU_CTX_PRIORITY_LOW while hlx_server runs at
+	// NORMAL priority, so direct queue finishes HelixSR DLSS Model E in ~3.4 ms without contending against the game's
+	// 16 KFD async compute queues on MEC (which stretched compute-queue execution to ~6.2 ms on BC-250).
+	// Set KYTY_HLX_QUEUE=compute to opt into the compute queue (e.g. for A/B testing).
 	static const bool compute_queue = [] {
 		const char* v = getenv("KYTY_HLX_QUEUE");
 		return v != nullptr && strcmp(v, "compute") == 0;
@@ -346,10 +373,11 @@ int main(int argc, char** argv) {
 	Check(dev->CreateCommandQueue(&qd, IID_PPV_ARGS(&queue)), "queue");
 	printf("HLX_SERVER queue %s\n", compute_queue ? "compute" : "direct");
 	fflush(stdout);
-	ID3D12CommandAllocator*    alloc = nullptr;
+	ID3D12CommandAllocator*    alloc[2] {};
 	ID3D12GraphicsCommandList* list  = nullptr;
-	Check(dev->CreateCommandAllocator(qtype, IID_PPV_ARGS(&alloc)), "alloc");
-	Check(dev->CreateCommandList(0, qtype, alloc, nullptr, IID_PPV_ARGS(&list)), "list");
+	Check(dev->CreateCommandAllocator(qtype, IID_PPV_ARGS(&alloc[0])), "alloc0");
+	Check(dev->CreateCommandAllocator(qtype, IID_PPV_ARGS(&alloc[1])), "alloc1");
+	Check(dev->CreateCommandList(0, qtype, alloc[0], nullptr, IID_PPV_ARGS(&list)), "list");
 	list->Close();
 	ID3D12Fence* fence = nullptr;
 	Check(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)), "fence");
@@ -486,23 +514,17 @@ int main(int argc, char** argv) {
 		f.Footprint.RowPitch = lay.r[i].pitch * lay.r[i].bpp;
 		return f;
 	};
-	unsigned st = 0;
-	for (uint64_t frames = 0;; frames++) {
-		Frame   f {};
-		ssize_t got;
-		do {
-			got = recv(conn, &f, sizeof(f), 0); // Wine's thread signals interrupt blocking calls
-		} while (got < 0 && errno == EINTR);
-		if (got == 0) break;
-		if ((got != sizeof(f) && got != (ssize_t)kFrameV1) || f.magic != kFrameMagic) {
-			printf("HLX_SERVER bad frame message got=%zd errno=%d\n", got, errno);
-			break;
+	static const bool timing = getenv("KYTY_HLX_TIMING") != nullptr; // where the time beyond the GPU's goes
+	float last_gpu_total = 0.0f, last_gpu_hlx = 0.0f;
+	auto record_frame = [&](const Frame& f, ssize_t got, uint64_t frame_idx, bool sample_ts) -> unsigned {
+		ID3D12CommandAllocator* cur_alloc = alloc[frame_idx & 1u];
+		cur_alloc->Reset();
+		list->Reset(cur_alloc, nullptr);
+		if (sample_ts) {
+			list->EndQuery(qheap, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+			list->EndQuery(qheap, D3D12_QUERY_TYPE_TIMESTAMP, 1);
 		}
-		const double c0 = Now();
-		alloc->Reset();
-		list->Reset(alloc, nullptr);
-		list->EndQuery(qheap, D3D12_QUERY_TYPE_TIMESTAMP, 0);
-		list->EndQuery(qheap, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+		unsigned st = 0;
 		if (f.backend == 1) {
 			drop_fsr4();
 			// HLX DLSS Model E: NGX on the same shared textures, created lazily (first DLSS frame).
@@ -513,82 +535,91 @@ int main(int argc, char** argv) {
 			                : 2u)
 			         : 3u;
 		} else {
-		if (dlss.handle != nullptr && dlss.release != nullptr) { // FSR 4 takes over: the DLSS feature's memory goes
-			dlss.release(dlss.handle);
-			dlss.handle = nullptr;
-			dlss.cw = dlss.ch = dlss.cow = dlss.coh = 0;
-			printf("HLX_SERVER DLSS feature released (FSR 4 in use)\n");
-			fflush(stdout);
+			if (dlss.handle != nullptr && dlss.release != nullptr) { // FSR 4 takes over: the DLSS feature's memory goes
+				dlss.release(dlss.handle);
+				dlss.handle = nullptr;
+				dlss.cw = dlss.ch = dlss.cow = dlss.coh = 0;
+				printf("HLX_SERVER DLSS feature released (FSR 4 in use)\n");
+				fflush(stdout);
+			}
+			st = ensure_fsr4();
+			if (st == 0) {
+				ffxDispatchDescUpscale d {};
+				d.header.type                = FFX_API_DISPATCH_DESC_TYPE_UPSCALE;
+				d.commandList                = list;
+				d.color                      = ffxApiGetResourceDX12(tex[kColor]);
+				d.depth                      = ffxApiGetResourceDX12(tex[kDepth]);
+				d.motionVectors              = ffxApiGetResourceDX12(tex[kMotion]);
+				d.reactive                   = ffxApiGetResourceDX12(tex[kReactive]);
+				d.transparencyAndComposition = ffxApiGetResourceDX12(tex[kComposition]);
+				d.output                     = ffxApiGetResourceDX12(tex[kOutput], FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
+				d.jitterOffset               = {f.jitter[0], f.jitter[1]};
+				d.motionVectorScale          = {f.mv_scale[0], f.mv_scale[1]}; // the title's own host scale, once
+				d.renderSize                 = {f.rw, f.rh};
+				d.upscaleSize                = {f.ow, f.oh};
+				d.frameTimeDelta             = f.frame_ms;
+				d.preExposure                = f.pre_exposure > 0 ? f.pre_exposure : 1.0f;
+				d.reset                      = f.reset != 0;
+				static const bool title_camera = [] { // KYTY_HLX_TITLE_CAMERA=0: the neutral values (A/B)
+					const char* v = getenv("KYTY_HLX_TITLE_CAMERA");
+					return v == nullptr || v[0] != '0';
+				}();
+				const bool cam = title_camera && got == sizeof(f) && std::isfinite(f.camera_near) && std::isfinite(f.camera_far) && f.camera_near > 0 &&
+				                 f.camera_far > 0 && f.fov_y > 0 && f.fov_y < 3.14159f;
+				d.cameraNear              = cam ? f.camera_near : 1e30f;
+				d.cameraFar               = cam ? f.camera_far : 0.1f;
+				d.cameraFovAngleVertical  = cam ? f.fov_y : 1.0f;
+				d.viewSpaceToMetersFactor = cam && std::isfinite(f.meters_per_unit) && f.meters_per_unit > 0 ? f.meters_per_unit : 1.0f;
+				d.enableSharpening        = got == sizeof(f) && f.sharpen != 0 && f.sharpness >= 0 && f.sharpness <= 1;
+				d.sharpness               = d.enableSharpening ? f.sharpness : 0.0f;
+				static bool told = false;
+				if (!told && (told = true))
+					printf("HLX_SERVER camera %s near=%g far=%g fov=%g meters=%g sharpen=%u sharpness=%g\n", cam ? "title" : "default", d.cameraNear,
+					       d.cameraFar, d.cameraFovAngleVertical, d.viewSpaceToMetersFactor, d.enableSharpening ? 1u : 0u, d.sharpness);
+				st                        = dispatch(&ctx, &d.header);
+			}
 		}
-		st = ensure_fsr4();
-		if (st == 0) {
-		ffxDispatchDescUpscale d {};
-		d.header.type                = FFX_API_DISPATCH_DESC_TYPE_UPSCALE;
-		d.commandList                = list;
-		d.color                      = ffxApiGetResourceDX12(tex[kColor]);
-		d.depth                      = ffxApiGetResourceDX12(tex[kDepth]);
-		d.motionVectors              = ffxApiGetResourceDX12(tex[kMotion]);
-		d.reactive                   = ffxApiGetResourceDX12(tex[kReactive]);
-		d.transparencyAndComposition = ffxApiGetResourceDX12(tex[kComposition]);
-		d.output                     = ffxApiGetResourceDX12(tex[kOutput], FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
-		d.jitterOffset               = {f.jitter[0], f.jitter[1]};
-		d.motionVectorScale          = {f.mv_scale[0], f.mv_scale[1]}; // the title's own host scale, once
-		d.renderSize                 = {f.rw, f.rh};
-		d.upscaleSize                = {f.ow, f.oh};
-		d.frameTimeDelta             = f.frame_ms;
-		d.preExposure                = f.pre_exposure > 0 ? f.pre_exposure : 1.0f;
-		d.reset                      = f.reset != 0;
-		// Not part of the verified contract: plausible values (HLX/FSR use them for heuristics only).
-		// The title's camera when sent and plausible (finite, positive; an FOV below pi), else neutral values. A
-		// meters factor of 0 (Yotei's) means 1, as in FidelityFX's own FSR3 (ffx_fsr3upscaler.cpp).
-		static const bool title_camera = [] { // KYTY_HLX_TITLE_CAMERA=0: the neutral values (A/B)
-			const char* v = getenv("KYTY_HLX_TITLE_CAMERA");
-			return v == nullptr || v[0] != '0';
-		}();
-		const bool cam = title_camera && got == sizeof(f) && std::isfinite(f.camera_near) && std::isfinite(f.camera_far) && f.camera_near > 0 &&
-		                 f.camera_far > 0 && f.fov_y > 0 && f.fov_y < 3.14159f;
-		d.cameraNear              = cam ? f.camera_near : 1e30f;
-		d.cameraFar               = cam ? f.camera_far : 0.1f;
-		d.cameraFovAngleVertical  = cam ? f.fov_y : 1.0f;
-		d.viewSpaceToMetersFactor = cam && std::isfinite(f.meters_per_unit) && f.meters_per_unit > 0 ? f.meters_per_unit : 1.0f;
-		d.enableSharpening        = got == sizeof(f) && f.sharpen != 0 && f.sharpness >= 0 && f.sharpness <= 1;
-		d.sharpness               = d.enableSharpening ? f.sharpness : 0.0f;
-		static bool told = false;
-		if (!told && (told = true))
-			printf("HLX_SERVER camera %s near=%g far=%g fov=%g meters=%g sharpen=%u sharpness=%g\n", cam ? "title" : "default", d.cameraNear,
-			       d.cameraFar, d.cameraFovAngleVertical, d.viewSpaceToMetersFactor, d.enableSharpening ? 1u : 0u, d.sharpness);
-		st                        = dispatch(&ctx, &d.header);
+		if (sample_ts) {
+			list->EndQuery(qheap, D3D12_QUERY_TYPE_TIMESTAMP, 2);
+			list->EndQuery(qheap, D3D12_QUERY_TYPE_TIMESTAMP, 3);
+			list->ResolveQueryData(qheap, D3D12_QUERY_TYPE_TIMESTAMP, 0, 4, qbuf, 0);
 		}
-		}
-		list->EndQuery(qheap, D3D12_QUERY_TYPE_TIMESTAMP, 2);
-		list->EndQuery(qheap, D3D12_QUERY_TYPE_TIMESTAMP, 3);
-		list->ResolveQueryData(qheap, D3D12_QUERY_TYPE_TIMESTAMP, 0, 4, qbuf, 0);
 		Check(list->Close(), "close");
-		const double       c1      = Now();
+		return st;
+	};
+	auto execute_and_reply = [&](const Frame& f, unsigned st, uint64_t frame_idx, bool sample_ts, double c0, double c1, double prep_ms) -> bool {
 		ID3D12CommandList* lists[] = {list};
 		queue->ExecuteCommandLists(1, lists);
 		queue->Signal(fence, ++fenceVal);
 		const double c2 = Now();
-		// (Polling the fence instead of its event was measured in game: the same ~0.24 ms wake, 2026-11-09.)
-		fence->SetEventOnCompletion(fenceVal, event);
-		const DWORD wait = WaitForSingleObject(event, 500);
+		DWORD wait = WAIT_OBJECT_0;
+		if (fence->GetCompletedValue() < fenceVal) {
+			// (Polling the fence instead of its event was measured in game: the same ~0.24 ms wake, 2026-11-09.)
+			fence->SetEventOnCompletion(fenceVal, event);
+			wait = WaitForSingleObject(event, 500);
+		}
 		const double c3 = Now();
-		Done done {kDoneMagic, (st == 0 && wait == WAIT_OBJECT_0 && dev->GetDeviceRemovedReason() == S_OK) ? 0 : -1, f.id, 0, 0, 0, 0};
-		uint64_t* ts = nullptr;
-		if (done.status == 0 && SUCCEEDED(qbuf->Map(0, nullptr, (void**)&ts))) {
-			done.gpu_ms_total = (float)((ts[3] - ts[0]) * 1000.0 / tsFreq);
-			done.gpu_ms_hlx   = (float)((ts[2] - ts[1]) * 1000.0 / tsFreq);
-			qbuf->Unmap(0, nullptr);
+		Done done {kDoneMagic, (st == 0 && wait == WAIT_OBJECT_0 && dev->GetDeviceRemovedReason() == S_OK) ? 0 : -1, f.id,
+		           last_gpu_total, last_gpu_hlx, 0, 0};
+		if (sample_ts && done.status == 0) {
+			uint64_t* ts = nullptr;
+			if (SUCCEEDED(qbuf->Map(0, nullptr, (void**)&ts))) {
+				last_gpu_total    = (float)((ts[3] - ts[0]) * 1000.0 / tsFreq);
+				last_gpu_hlx      = (float)((ts[2] - ts[1]) * 1000.0 / tsFreq);
+				done.gpu_ms_total = last_gpu_total;
+				done.gpu_ms_hlx   = last_gpu_hlx;
+				qbuf->Unmap(0, nullptr);
+			}
 		}
 		done.cpu_ms = (float)(Now() - c0);
-		static const bool timing = getenv("KYTY_HLX_TIMING") != nullptr; // where the time beyond the GPU's goes
 		if (timing) {
-			static double sum[5] {};
+			static double sum[6] {};
 			static unsigned n = 0;
-			sum[0] += c1 - c0, sum[1] += c2 - c1, sum[2] += c3 - c2 - done.gpu_ms_total, sum[3] += done.cpu_ms - (c3 - c0), sum[4] += done.gpu_ms_total;
+			sum[0] += c1 - c0, sum[1] += c2 - c1, sum[2] += c3 - c2 - done.gpu_ms_total, sum[3] += done.cpu_ms - (c3 - c0),
+			    sum[4] += done.gpu_ms_total, sum[5] += prep_ms;
 			if (++n % 120 == 0) {
-				printf("HLX_SERVER timing record=%.3f submit=%.3f wake=%.3f after=%.3f gpu=%.3f ms\n", sum[0] / n, sum[1] / n, sum[2] / n,
-				       sum[3] / n, sum[4] / n);
+				printf("HLX_SERVER timing prep=%.3f record=%.3f submit=%.3f wake=%.3f after=%.3f gpu=%.3f ms\n", sum[5] / n, sum[0] / n,
+				       sum[1] / n, sum[2] / n, sum[3] / n, sum[4] / n);
 				for (double& x: sum) x = 0;
 				n = 0;
 			}
@@ -597,12 +628,70 @@ int main(int argc, char** argv) {
 		do {
 			sent = send(conn, &done, sizeof(done), MSG_NOSIGNAL);
 		} while (sent < 0 && errno == EINTR);
-		if (sent != sizeof(done)) break;
-		if (frames < 4 || frames % 600 == 0 || done.status != 0)
-			printf("HLX_SERVER frame id=%llu backend=%s status=%d dispatch=%u render=%ux%u output=%ux%u gpu_total=%.3f gpu_hlx=%.3f cpu=%.3f reset=%u\n",
+		if (sent != sizeof(done)) return false;
+		if (frame_idx < 4 || frame_idx % 600 == 0 || done.status != 0)
+			printf("HLX_SERVER frame id=%llu backend=%s status=%d dispatch=%u render=%ux%u output=%ux%u gpu_total=%.3f gpu_hlx=%.3f cpu=%.3f reset=%u%s\n",
 			       (unsigned long long)f.id, f.backend == 1 ? "dlss_e" : "fsr4", done.status, st, f.rw, f.rh, f.ow, f.oh, done.gpu_ms_total,
-			       done.gpu_ms_hlx, done.cpu_ms, f.reset);
-		if (done.status != 0) break;
+			       done.gpu_ms_hlx, done.cpu_ms, f.reset, prep_ms > 0.0 ? " (prerecorded)" : "");
+		return done.status == 0;
+	};
+	bool     prepared       = false;
+	uint64_t prep_id        = 0;
+	Frame    prep_f {};
+	unsigned prep_st        = 0;
+	bool     prep_sample_ts = false;
+	double   prep_record_ms = 0.0;
+	uint64_t frames         = 0;
+	for (;;) {
+		union {
+			Frame f;
+			GoMsg g;
+		} msg {};
+		ssize_t got;
+		do {
+			got = recv(conn, &msg, sizeof(msg), 0); // Wine's thread signals interrupt blocking calls
+		} while (got < 0 && errno == EINTR);
+		if (got == 0) break;
+		if (got == (ssize_t)sizeof(GoMsg) && msg.g.magic == kGoMagic) {
+			if (msg.g.cancel != 0) {
+				if (prepared && msg.g.id == prep_id) prepared = false;
+				continue;
+			}
+			const double c0 = Now();
+			if (!prepared || msg.g.id != prep_id) {
+				prepared = false;
+				Done bad {kDoneMagic, -1, msg.g.id, last_gpu_total, last_gpu_hlx, 0, 0};
+				send(conn, &bad, sizeof(bad), MSG_NOSIGNAL);
+				continue;
+			}
+			prepared = false;
+			if (!execute_and_reply(prep_f, prep_st, frames, prep_sample_ts, c0, c0, prep_record_ms)) break;
+			frames++;
+			continue;
+		}
+		if ((got != (ssize_t)sizeof(Frame) && got != (ssize_t)kFrameV1) ||
+		    (msg.f.magic != kFrameMagic && msg.f.magic != kPrepMagic)) {
+			printf("HLX_SERVER bad frame message got=%zd magic=0x%x errno=%d\n", got, msg.f.magic, errno);
+			break;
+		}
+		// Sample GPU timestamps once per ~30 frames (~1 Hz) plus startup/logged frames (or every frame with KYTY_HLX_TIMING).
+		const bool sample_ts = timing || frames < 4 || (frames % 30 == 0);
+		if (msg.f.magic == kPrepMagic) {
+			const double p0 = Now();
+			prep_st        = record_frame(msg.f, got, frames, sample_ts);
+			prep_record_ms = Now() - p0;
+			prep_f         = msg.f;
+			prep_id        = msg.f.id;
+			prep_sample_ts = sample_ts;
+			prepared       = true;
+			continue;
+		}
+		prepared = false;
+		const double   c0 = Now();
+		const unsigned st = record_frame(msg.f, got, frames, sample_ts);
+		const double   c1 = Now();
+		if (!execute_and_reply(msg.f, st, frames, sample_ts, c0, c1, 0.0)) break;
+		frames++;
 	}
 	printf("HLX_SERVER exit\n");
 	return 0;

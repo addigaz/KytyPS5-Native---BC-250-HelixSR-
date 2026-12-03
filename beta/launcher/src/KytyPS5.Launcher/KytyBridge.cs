@@ -4,6 +4,8 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Xml;
+using System.Xml.Linq;
 
 namespace KytyPS5;
 
@@ -88,7 +90,8 @@ internal static class KytyBridge
         new("keymap", "Custom controller mapping (one Control=Input per line)", "CPU / Controller", ""),
         new("amd", "AMD CPU patches", "CPU / Controller", "0", ["0","1"], Boolean:true),
 
-        new("patch", "ETAHen patches JSON path (optional)", "Patches / Advanced", ""),
+        new("archive_reader", "Archive reader", "Patches / Advanced", "fast", ["fast","compatibility"]),
+        new("patch", "Game patch JSON or XML path (optional)", "Patches / Advanced", ""),
         new("addcont", "DLC directory (optional)", "Patches / Advanced", ""),
         new("shaderlog", "Shader log output", "Patches / Advanced", "Silent", ["Silent","Console","File"], "--shader-log-direction"),
         new("printf", "Guest printf output", "Patches / Advanced", "Silent", ["Silent","Console","File"], "--printf-direction"),
@@ -162,6 +165,19 @@ internal static class KytyBridge
                     result[key] = value;
             }
             catch (Exception error) { Console.Error.WriteLine($"[KytyBridge] Invalid options {file}: {error.Message}"); }
+        }
+        // A live menu writes only these two values to a per-game sidecar.
+        if (gamePath is not null)
+        {
+            var menu = ProfileFile(titleId, gamePath) + ".menu.json";
+            if (File.Exists(menu))
+                try
+                {
+                    var choices = JsonSerializer.Deserialize<Dictionary<string,string>>(File.ReadAllText(menu));
+                    if (choices?.TryGetValue("upscaler", out var up) == true && up is "game" or "hlx_fsr4" or "hlx_dlss_e") result["upscaler"] = up;
+                    if (choices?.TryGetValue("framegen", out var fg) == true && fg is "off" or "fsr3" or "fsr3_dynamic") result["framegen"] = fg;
+                }
+                catch (Exception error) { Console.Error.WriteLine("[KytyBridge] Invalid menu settings: " + error.Message); }
         }
         // Beta ships opt-in, exact-version cheat plans in a writable per-user directory.
         var bundledPatches = Environment.GetEnvironmentVariable("KYTYPS5_PATCH_ROOT");
@@ -291,6 +307,14 @@ internal static class KytyBridge
         var temp = file + ".new";
         File.WriteAllText(temp, JsonSerializer.Serialize(values, new JsonSerializerOptions { WriteIndented = true }));
         File.Move(temp, file, overwrite: true);
+        if (gamePath is not null) File.Delete(file + ".menu.json");
+    }
+
+    internal static XDocument ReadXmlPatch(string path)
+    {
+        using var reader = XmlReader.Create(path, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit,
+            XmlResolver = null, MaxCharactersInDocument = 8*1024*1024 });
+        return XDocument.Load(reader);
     }
 
     public static bool PatchMatchesGame(string patchPath, string gamePath, string? titleId)
@@ -301,10 +325,18 @@ internal static class KytyBridge
             if (folder is null) return false;
             var paramPath = Path.Combine(folder, "sce_sys", "param.json");
             if (!File.Exists(paramPath)) return false;
-            using var patch = JsonDocument.Parse(File.ReadAllText(patchPath));
             using var param = JsonDocument.Parse(File.ReadAllText(paramPath));
             var actualId = param.RootElement.GetProperty("titleId").GetString();
             var actualVersion = param.RootElement.GetProperty("contentVersion").GetString();
+            if (Path.GetExtension(patchPath).Equals(".xml", StringComparison.OrdinalIgnoreCase))
+            {
+                var xml = ReadXmlPatch(patchPath);
+                return titleId is not null && titleId == actualId &&
+                    xml.Descendants("ID").Any(x => x.Value.Trim() == actualId) &&
+                    xml.Descendants("Metadata").Any(x => (string?)x.Attribute("AppVer") == actualVersion ||
+                        (string?)x.Attribute("AppVer") == "mask");
+            }
+            using var patch = JsonDocument.Parse(File.ReadAllText(patchPath));
             var patchId = patch.RootElement.GetProperty("id").GetString();
             var patchVersion = patch.RootElement.GetProperty("version").GetString();
             return !string.IsNullOrEmpty(titleId) && titleId == actualId &&
@@ -497,6 +529,8 @@ internal static class KytyBridge
         // Set this AFTER stripping upstream renderer overrides. It is consumed
         // and removed by kyty-conditional-emu.sh before the native ELF starts.
         env["KYTY_SHARP_FG_MODE"] = fgMode;
+        env["KYTYPS5_ARCHIVE_READER"] = Value("archive_reader") == "compatibility" ? "compatibility" : "fast";
+        env["KYTYPS5_MENU_SETTINGS"] = ProfileFile(titleId, ebootPath) + ".menu.json";
 
         // Upscaling (after the upstream strip, like the FG mode). The output resolution is the game's own: Kyty
         // reports 4K or, for titles that allow resolution detection, 1080p from the window size. A choice here

@@ -123,20 +123,20 @@ void GuestGpu::SendCommandSync(Common::UniqueFunction<void>&& command) {
 	done->acquire();
 }
 
-void GuestGpu::Submit(std::span<const uint32_t> commands, uint64_t flip_watermark) {
+void GuestGpu::Submit(std::span<const uint32_t> commands, uint64_t flip_watermark, bool copy_commands) {
 	if (commands.empty()) {
 		return;
 	}
 	Submission submission;
 	submission.type     = SubmissionType::Commands;
 	submission.queue_id = 0;
-	submission.commands = commands;
+	submission.SetCommands(commands, copy_commands);
 	submission.flip_watermark =
 	    flip_watermark != UINT64_MAX ? flip_watermark : m_renderer.GetVideoOut().NextFlipRequestId();
 	Enqueue(std::move(submission));
 }
 
-void GuestGpu::SubmitCompute(uint32_t queue, std::span<const uint32_t> commands) {
+void GuestGpu::SubmitCompute(uint32_t queue, std::span<const uint32_t> commands, bool copy_commands) {
 	EXIT_IF(commands.empty());
 
 	EXIT_NOT_IMPLEMENTED(queue < ComputeQueueBase || queue >= ComputeQueueBase + ComputeQueueCount);
@@ -145,7 +145,7 @@ void GuestGpu::SubmitCompute(uint32_t queue, std::span<const uint32_t> commands)
 	Submission submission;
 	submission.type     = SubmissionType::Commands;
 	submission.queue_id = 1 + compute_queue;
-	submission.commands = commands;
+	submission.SetCommands(commands, copy_commands);
 	Enqueue(std::move(submission));
 }
 

@@ -30,14 +30,18 @@ KytyPS5 Beta for AMD BC-250 Linux
                              reboot after). --status shows them, --dry-run previews, --revert undoes.
   --doctor                   Check host requirements without launching a game
   --install-desktop          Add KytyPS5 to the application menu (then add it to Steam as a non-Steam game)
-  --install-gaming-mode      Install PS5 Minimal Mode, the low-RAM game session (sudo)
+  --install-gaming-mode      Install PS5 Gaming Mode (Gamescope DRM session; sudo)
   --setup-lossless DLL       Use your Lossless.dll for Lossless Scaling frame generation (only needed when
                              Lossless Scaling is not installed through Steam)
   --setup-helix-dlss         Optional: build HLX DLSS with HelixSR's official setup (HLX FSR 4 is ready already)
   --install-helper           Install/update only the GPU helper (sudo; --prepare-system includes it)
+                             Optional --disable-zswap-shrinker changes system-wide swap policy.
+                             --install-gaming-mode --allow-session-swap opts out of session swap protection.
   --uninstall-system         Remove the helper and Minimal Mode (saves and settings are kept)
   --verify                   Run isolated launcher verification
   --runtime [emulator args]  Run the packaged runtime selector
+                             KYTYPS5_SAFE_LAUNCH=1 disables optional upscaling/FG and uses serial archive reader
+                             KYTYPS5_UNMAP_BATCH=0 disables unmap batching for troubleshooting
   --import-upscalers ...     Import a HelixSR release you prepared yourself (advanced)
   --collect-report [path]    Save a local diagnostic report
   --version                  Print the release version
@@ -122,7 +126,7 @@ dest.mkdir(parents=True, exist_ok=True)
 shutil.copy2(dll, dest / 'helixsr.dll')
 shutil.copy2(rel / 'HelixSR/helixsr.ini', dest / 'helixsr.ini')
 PY
-        then echo; echo "HLX DLSS is ready: choose it as the upscaler in a game's settings."
+        then echo; echo "HLX DLSS is ready. Supported games can use their bundled defaults."
         else echo; echo "HLX DLSS was not built (see HelixSR's messages above). HLX FSR 4 keeps working."; exit 1
         fi
         exit 0 ;;

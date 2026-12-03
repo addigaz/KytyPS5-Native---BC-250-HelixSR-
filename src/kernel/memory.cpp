@@ -1,6 +1,5 @@
 #include "kernel/memory.h"
-#include <iterator>
-#include <string>
+#include "kernel/memoryBudget.h"
 
 #include "common/assert.h"
 #include "common/logging/log.h"
@@ -18,8 +17,8 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <chrono>
 #include <bit>
+#include <chrono>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -122,22 +121,9 @@ static void UnmapGpuRange(uint64_t vaddr, uint64_t size) {
 		return;
 	}
 #if KYTY_GEM_BACKING_SUPPORTED
-    using Clock=std::chrono::steady_clock;
-    static const bool trace=[] {const char* p=std::getenv("KYTY_LOG_STREAMING_TIMING");return p && p[0]=='1';}();
-    const auto t0=trace?Clock::now():Clock::time_point{};
 	NativeGpuUnbindGpuRange(vaddr, size);
-    const auto t1=trace?Clock::now():Clock::time_point{};
 #endif
 	GetGpuResources().UnmapMemory(vaddr, size);
-#if KYTY_GEM_BACKING_SUPPORTED
-    if(trace) {
-        const double native=std::chrono::duration<double,std::milli>(t1-t0).count();
-        const double renderer=std::chrono::duration<double,std::milli>(Clock::now()-t1).count();
-        static std::atomic<unsigned> n{0};
-        if(native+renderer>=2 && n.fetch_add(1,std::memory_order_relaxed)<8000)
-            std::fprintf(stderr,"[gpu-unmap-split] native=%.3fms renderer=%.3fms bytes=%llu\n",native,renderer,(unsigned long long)size);
-    }
-#endif
 }
 
 static bool DecodeMemoryProtection(int prot, VirtualMemory::Mode* mode) {
@@ -211,61 +197,6 @@ static std::atomic<uint64_t> g_test_free_range_visits {0};
 // callback or a guest memory access. Readers outside an operation take the state lock shared.
 static std::recursive_mutex g_memory_operation_mutex;
 static std::shared_mutex    g_memory_state_mutex;
-
-// Bounded diagnostics; no ordering, memory lifetime or lock changes.
-struct AmmPhase {
-    using Clock=std::chrono::steady_clock;
-    const char* name;
-    Clock::time_point start;
-    bool enabled;
-    static bool On() {
-        static const bool v=[] { const char* p=std::getenv("KYTY_LOG_STREAMING_TIMING"); return p && p[0]=='1'; }();
-        return v;
-    }
-    explicit AmmPhase(const char* n):name(n),enabled(On()) { if(enabled) start=Clock::now(); }
-    void Done() {
-        if(!enabled) return;
-        enabled=false;
-        const double ms=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
-        Account(name, ms);
-        static std::atomic<unsigned> count{0};
-        if(ms>=2.0 && count.fetch_add(1,std::memory_order_relaxed)<8000)
-            std::fprintf(stderr,"[amm-phase] %s %.3fms\n",name,ms);
-    }
-    ~AmmPhase(){Done();}
-    // Every phase summed (count, total, max) and printed once per 5 s as "[amm-phases]": the whole of each phase, not
-    // only its slow samples. Names are string literals, so the pointer is the key.
-    static void Account(const char* phase, double ms) {
-        struct Sum { const char* name; uint64_t n; double total, max; };
-        static std::mutex m;
-        static Sum sums[48] {};
-        static size_t used = 0;
-        static Clock::time_point window = Clock::now();
-        std::lock_guard lock(m);
-        size_t i = 0;
-        while (i < used && sums[i].name != phase) i++;
-        if (i == used) {
-            if (used == std::size(sums)) return;
-            sums[used++] = {phase, 0, 0, 0};
-        }
-        sums[i].n++;
-        sums[i].total += ms;
-        sums[i].max = std::max(sums[i].max, ms);
-        const double secs = std::chrono::duration<double>(Clock::now() - window).count();
-        if (secs < 5.0) return;
-        std::string line;
-        char one[160];
-        for (size_t k = 0; k < used; k++) {
-            if (sums[k].n == 0) continue;
-            std::snprintf(one, sizeof(one), " %s=%llu/%.0fms/max%.1f", sums[k].name, (unsigned long long)sums[k].n, sums[k].total, sums[k].max);
-            line += one;
-            sums[k].n = 0;
-            sums[k].total = sums[k].max = 0;
-        }
-        std::fprintf(stderr, "[amm-phases] window=%.2fs (count/total/max)%s\n", secs, line.c_str());
-        window = Clock::now();
-    }
-};
 
 #include "memoryAddressSpace.inc"
 
@@ -1291,6 +1222,11 @@ void Initialize() {
 	const auto params = Loader::SystemContentGetMemoryParams();
 	if (params.flexible_size != 0) {
 		g_flexible_memory_size = params.flexible_size;
+	} else {
+		// No sce_sys/param.json, none with "kernel", or a zero size: the default, which can be more flexible memory
+		// than the title's console build reserves, and so less direct memory than it expects.
+		std::fprintf(stderr, "memory: no nonzero kernel.flexibleMemorySize in param.json, using the default %llu MiB of flexible memory\n",
+		             static_cast<unsigned long long>(DEFAULT_FLEXIBLE_MEMORY_SIZE / (1024ull * 1024ull)));
 	}
 	g_cpu_table_memory = std::max(params.cpu_table_memory, INCLUDED_TABLE_MEMORY);
 	g_gpu_table_memory = std::max(params.gpu_table_memory, INCLUDED_TABLE_MEMORY);
@@ -1300,11 +1236,15 @@ void Initialize() {
 	                            3 * INCLUDED_TABLE_MEMORY;
 	const auto memory_budget = GUEST_MEMORY_BUDGET +
 	                           (Loader::SystemContentIsTrinityMode() ? 1216ull * 1024ull * 1024ull : 0);
-	EXIT_IF(g_flexible_memory_size + table_overhead >= memory_budget - RESERVED_CACHE_SIZE);
-	g_guest_memory_size = memory_budget - RESERVED_CACHE_SIZE - table_overhead;
-	LOGF("\t flexible memory size = %" PRIu64 " MiB, direct memory size = %" PRIu64 " MiB\n",
-	     g_flexible_memory_size / (1024ull * 1024ull),
-	     (g_guest_memory_size - g_flexible_memory_size) / (1024ull * 1024ull));
+	const auto direct_override = ParseDirectMemoryMiB(std::getenv("KYTY_DIRECT_MEMORY_MB"));
+	const auto plan = PlanGuestMemory(memory_budget, RESERVED_CACHE_SIZE, table_overhead,
+	                                  g_flexible_memory_size, direct_override);
+	EXIT_IF(!plan.valid);
+	g_guest_memory_size = plan.guest_memory;
+	std::fprintf(stderr, "Guest memory: flexible %llu MiB, direct %llu MiB (override %llu MiB)\n",
+	             static_cast<unsigned long long>(g_flexible_memory_size >> 20),
+	             static_cast<unsigned long long>(plan.direct >> 20),
+	             static_cast<unsigned long long>(direct_override));
 
 	// The GEM backing also holds program and runtime memory, past the physical memory (ProgramBacking).
 	const char* gem_env = std::getenv("KYTY_NATIVE_GPU_GEM");
@@ -1456,16 +1396,69 @@ bool PhysicalMemory::Available(uint64_t search_start, uint64_t search_end, size_
 	return true;
 }
 
+// The pool's pages for one AMM map, in as few contiguous pieces as the free list allows: each piece is a host mapping
+// and a GPU page-table update of its own (the PS5 maps any pages with one page-table write, so its pieces cost nothing).
+// The smallest free range that holds it all, placed so it stays inside one GEM block (16 MiB) where that range allows;
+// otherwise the lowest free addresses first. KYTY_AMM_FIRST_FIT=1: always the lowest free addresses first, as before.
 bool PhysicalMemory::ReserveAutomatic(uint64_t size, PhysicalRanges* ranges) {
+	static const bool first_fit = [] {
+		const char* v = std::getenv("KYTY_AMM_FIRST_FIT");
+		return v != nullptr && v[0] == '1';
+	}();
+	auto take = [&] {
+		for (const auto& [offset, length]: *ranges) {
+			RemoveFreeRange(m_automatic_free, offset, length);
+		}
+		return true;
+	};
+	if (first_fit) {
+		for (const auto& [start, available]: m_automatic_free) {
+			const auto length = std::min(size, available);
+			ranges->emplace_back(start, length);
+			size -= length;
+			if (size == 0) {
+				return take();
+			}
+		}
+		ranges->clear();
+		return false;
+	}
+	constexpr uint64_t kBlock    = uint64_t {16} << 20u;
+	uint64_t           best      = 0;
+	uint64_t           best_size = UINT64_MAX;
+	bool               best_in   = false; // fits inside one block
+	uint64_t           total     = 0;
+	for (const auto& [start, available]: m_automatic_free) {
+		total += available;
+		if (available < size) {
+			continue;
+		}
+		// Inside one block: at the range's start, or from the next block boundary in it.
+		uint64_t   at = start;
+		const bool in = (start / kBlock == (start + size - 1) / kBlock) ||
+		                ((at = (start / kBlock + 1) * kBlock) + size <= start + available && size <= kBlock);
+		if (!in) {
+			at = start;
+		}
+		if ((in && !best_in) || (in == best_in && available < best_size)) {
+			best      = at;
+			best_size = available;
+			best_in   = in;
+		}
+	}
+	if (best_size != UINT64_MAX) {
+		ranges->emplace_back(best, size);
+		return take();
+	}
+	if (total < size) {
+		return false;
+	}
 	for (const auto& [start, available]: m_automatic_free) {
 		const auto length = std::min(size, available);
 		ranges->emplace_back(start, length);
 		size -= length;
 		if (size == 0) {
-			for (const auto& [offset, length]: *ranges) {
-				RemoveFreeRange(m_automatic_free, offset, length);
-			}
-			return true;
+			return take();
 		}
 	}
 	ranges->clear();
@@ -2211,59 +2204,53 @@ static void FreeCallbacks(const std::vector<VirtualRanges::Range>& ranges) {
 // Reserved fragments and holes hold nothing the GPU can cache, so each run of adjacent committed
 // fragments is unmapped from the GPU with one call.
 static void UnmapGpuRanges(const std::vector<VirtualRanges::Range>& ranges) {
-    static const bool batch_on=[] {const char* p=std::getenv("KYTY_AMM_RENDERER_BATCH");return p && p[0]=='1';}();
-    // Batch only disjoint committed Direct spans, never flexible/runtime/external owners.
-    // The operation lock remains held and no host backing is released until all invalidations finish.
-    bool eligible=batch_on && g_gpu_resources!=nullptr &&
-        std::all_of(ranges.begin(),ranges.end(),[](const auto& range){
-            return IsReservedRangeType(range.type) || range.type==VirtualRangeType::Direct;
-        });
-    std::vector<std::pair<uint64_t,uint64_t>> runs;
-    for(size_t i=0;i<ranges.size();i++) {
-        if(IsReservedRangeType(ranges[i].type)) continue;
-        const auto start=ranges[i].start;
-        auto end=start+ranges[i].size;
-        while(i+1<ranges.size() && ranges[i+1].start==end &&
-              !IsReservedRangeType(ranges[i+1].type)) end+=ranges[++i].size;
-        runs.emplace_back(start,end-start);
-        eligible=eligible && IsGpuAddressRange(start,end-start);
-    }
-    if(!eligible || runs.size()<2) {
-        for(const auto& [start,size]:runs) UnmapGpuRange(start,size);
-        return;
-    }
-#if defined(KYTY_VIRTUAL_MEMORY_ALLOCATION_TESTS)
-    if(g_test_gpu_range!=nullptr) for(const auto& [start,size]:runs) g_test_gpu_range(false,start,size);
-#endif
-#if KYTY_GEM_BACKING_SUPPORTED
-    // Direct backing views are unbound later in UnmapMemoryOwner; this preserves the external-unbind hook.
-    for(const auto& [start,size]:runs) NativeGpuUnbindGpuRange(start,size);
-#endif
-    GetGpuResources().UnmapMemoryBatch(runs);
+	for (size_t i = 0; i < ranges.size(); i++) {
+		if (IsReservedRangeType(ranges[i].type)) continue;
+		const auto start = ranges[i].start;
+		auto       end   = start + ranges[i].size;
+		while (i + 1 < ranges.size() && ranges[i + 1].start == end &&
+		       !IsReservedRangeType(ranges[i + 1].type)) {
+			end += ranges[++i].size;
+		}
+		UnmapGpuRange(start, end - start);
+	}
 }
 
 // Unmaps the ranges from the GPU, releases their owners and applies the caller's commit in one
 // state change, then runs the free callbacks.
 template <typename Commit>
 static void UnmapMemoryOwners(const std::vector<VirtualRanges::Range>& ranges, Commit&& commit) {
-	{ AmmPhase phase("unmap.gpu"); UnmapGpuRanges(ranges); }
-	{
-        AmmPhase phase("unmap.state_lock");
-		std::lock_guard state(g_memory_state_mutex);
-        phase.Done();
-        AmmPhase commit_phase("unmap.host_and_state");
-		{
-			AmmPhase owner_phase("unmap.host.owners");
-			for (const auto& range: ranges) {
-				UnmapMemoryOwner(range);
-			}
-		}
-		{
-			AmmPhase commit_phase2("unmap.host.commit");
-			commit();
-		}
-	}
-	{ AmmPhase phase("unmap.callbacks"); FreeCallbacks(ranges); }
+    using Clock = std::chrono::steady_clock;
+    const bool measure = ranges.size() > 64;
+    const auto start = measure ? Clock::now() : Clock::time_point{};
+    UnmapGpuRanges(ranges);
+    const auto host_start = measure ? Clock::now() : Clock::time_point{};
+    bool batched = false;
+    {
+        std::lock_guard state(g_memory_state_mutex);
+#if KYTY_GEM_BACKING_SUPPORTED
+        batched = ranges.size() > 1 && g_guest_address_space->BeginUnbindBatch();
+#endif
+        for (const auto& range: ranges) {
+            UnmapMemoryOwner(range);
+        }
+#if KYTY_GEM_BACKING_SUPPORTED
+        if (batched) {
+            g_guest_address_space->EndUnbindBatch(ranges.size());
+        }
+#endif
+        commit();
+    }
+    const auto end = measure ? Clock::now() : Clock::time_point{};
+    FreeCallbacks(ranges);
+    if (measure) {
+        uint64_t bytes = 0;
+        for (const auto& range: ranges) bytes += range.size;
+        std::fprintf(stderr, "[unmap-ab] ranges=%zu bytes=%llu batch=%d gpu_ms=%.3f owner_ms=%.3f\n",
+                     ranges.size(), static_cast<unsigned long long>(bytes), batched,
+                     std::chrono::duration<double, std::milli>(host_start - start).count(),
+                     std::chrono::duration<double, std::milli>(end - host_start).count());
+    }
 }
 
 // The ABI entry point and batch operations hold g_memory_operation_mutex.
@@ -2299,9 +2286,7 @@ static bool IsAmmMemoryRange(uint64_t vaddr, size_t size) {
 }
 
 int UnmapAmmMemory(uint64_t vaddr, size_t size) {
-    AmmPhase lock_phase("UnmapAmmMemory.operation_lock");
 	std::lock_guard<std::recursive_mutex> memory_operation_lock(g_memory_operation_mutex);
-    lock_phase.Done();
 	if (!IsAmmMemoryRange(vaddr, size)) return KERNEL_ERROR_EINVAL;
 
 	// AMM unmap accepts holes, including a completely unmapped range.
@@ -2706,7 +2691,6 @@ static int MapDirectMemory(void** addr, size_t len, int prot, int flags,
 	// mapping goes straight onto their buffers (GemBacking::PromoteBackingAtMap).
 	if (auto* gem = GetGemBacking(); gem != nullptr && Libs::Graphics::NativeGpu::GemBacking::ResidencyAtMap() &&
 	                                 (prot & (PROT_GPU_READ | PROT_GPU_WRITE)) != 0) {
-		AmmPhase phase("direct.promote");
 		gem->PromoteBackingAtMap(static_cast<uint64_t>(direct_memory_start), len);
 	}
 #endif
@@ -2753,7 +2737,6 @@ static int MapDirectMemory(void** addr, size_t len, int prot, int flags,
 	// mapping takes that type's MTYPE (one without a type keeps what the memory has).
 	if (type != -1) {
 		if (auto* gem = GetGemBacking(); gem != nullptr) {
-			AmmPhase phase("direct.memory_type");
 			gem->SetMemoryType(static_cast<uint64_t>(direct_memory_start), len, memory_type);
 		}
 	}
@@ -2769,36 +2752,17 @@ static int MapDirectMemory(void** addr, size_t len, int prot, int flags,
 	CopyVirtualRangeName(range_name, name);
 	uint64_t out_addr = 0;
 	if (target != 0) {
-        static const bool skip_reserved_unmap = [] {
-            const char* v=std::getenv("KYTY_AMM_SKIP_RESERVED_UNMAP"); return v && v[0]=='1';
-        }();
-        const bool reserved_only = skip_reserved_unmap && replace_target &&
-            replaced_type == VirtualRangeType::Reserved && IsReservedSpan(target, len);
-        if (!reserved_only) {
-            AmmPhase phase("direct.gpu_unmap"); UnmapGpuRange(target,len);
-        } else if (AmmPhase::On()) {
-            static std::atomic<uint64_t> skipped{0};
-            const auto n=skipped.fetch_add(1,std::memory_order_relaxed)+1;
-            if(n==1 || n%10000==0) std::fprintf(stderr,"[amm-opt] skipped redundant reserved GPU unmaps=%llu\n",(unsigned long long)n);
-        }
-        AmmPhase lock_phase("direct.state_lock");
+		UnmapGpuRange(target, len);
 		std::lock_guard state(g_memory_state_mutex);
-        lock_phase.Done();
-        AmmPhase state_phase("direct.host_map_and_publish");
-        AmmPhase physical_unmap_phase("direct.host.physical_unmap");
 		if (replaced_type == VirtualRangeType::Direct) {
 			for (const auto& old: replaced) {
 				EXIT_IF(!g_physical_memory->Unmap(old.start, old.size));
 			}
 		}
-        physical_unmap_phase.Done();
-        AmmPhase map_backing_phase("direct.host.map_backing");
 		// Direct mappings must remain views of the single backing object. Anonymous fallbacks
 		// break aliasing and lose direct-memory contents when a range is unmapped and mapped again.
 		if (g_guest_address_space->MapBacking(target, len, direct_memory_start, mode,
 		                                      &shared_failure)) {
-            map_backing_phase.Done();
-            AmmPhase publish_phase("direct.host.publish");
 			out_addr = target;
 			// CanMapDirect and the target were validated under the operation lock.
 			EXIT_IF(!g_physical_memory->Map(out_addr, direct_memory_start, len));
@@ -2834,8 +2798,7 @@ static int MapDirectMemory(void** addr, size_t len, int prot, int flags,
 		return KERNEL_ERROR_ENOMEM;
 	}
 
-	{ AmmPhase phase("direct.gpu_map"); MapGpuRange(out_addr, len); }
-    AmmPhase callbacks("direct.callbacks");
+	MapGpuRange(out_addr, len);
 
 	if (g_alloc_callback != nullptr) {
 		g_alloc_callback(out_addr, len);
@@ -2862,16 +2825,12 @@ int KYTY_SYSV_ABI KernelMapDirectMemory(void** addr, size_t len, int prot, int f
 int KYTY_SYSV_ABI KernelMapDirectMemory2(void** addr, size_t len, int type, int prot, int flags,
                                          int64_t direct_memory_start, size_t alignment) {
 	PRINT_NAME();
-    AmmPhase lock_phase("KernelMapDirectMemory2.operation_lock");
 	std::lock_guard<std::recursive_mutex> memory_operation_lock(g_memory_operation_mutex);
-    lock_phase.Done();
 	return MapDirectMemory(addr, len, prot, flags, direct_memory_start, alignment, "", type);
 }
 
 int MapAutomaticMemory(uint64_t vaddr, size_t size, int type, int prot) {
-    AmmPhase lock_phase("MapAutomaticMemory.operation_lock");
 	std::lock_guard<std::recursive_mutex> memory_operation_lock(g_memory_operation_mutex);
-    lock_phase.Done();
 	constexpr uint64_t                    page_size = 0x4000;
 	if (!IsAmmMemoryRange(vaddr, size)) return KERNEL_ERROR_EINVAL;
 
@@ -2973,6 +2932,11 @@ static int ReplaceFixedRangeWithReserved(uint64_t start, uint64_t size) {
 	    std::any_of(ranges.begin(), ranges.end(),
 	                [](const auto& range) { return range.type == VirtualRangeType::Pooled; })) {
 		return KERNEL_ERROR_EINVAL;
+	}
+	// Fast path: range is already a single Reserved hole (common for AMM PRT commits).
+	if (ranges.size() == 1 && ranges[0].type == VirtualRangeType::Reserved &&
+	    ranges[0].start == start && ranges[0].size == size) {
+		return OK;
 	}
 	UnmapMemoryOwners(ranges, [&] {
 		EXIT_IF(!g_virtual_ranges->Add(start, size, 0, 0, 0, VirtualRangeType::Reserved, "anon"));
@@ -3568,6 +3532,8 @@ static void RetypeMemory(uint64_t vaddr, uint64_t size, int type) {
 		for (const auto& r: ranges) {
 			if (r.type == VirtualRangeType::Direct) {
 				gem->RetypeView(r.start, r.size, r.offset, type);
+			} else if (r.type == VirtualRangeType::Pooled) {
+				gem->RetypeVirtualRange(r.start, r.size, type);
 			}
 		}
 	}
@@ -3628,9 +3594,7 @@ int KYTY_SYSV_ABI KernelMtypeprotect(const void* addr, size_t len, int type, int
 
 // A PRT range has addresses but no pages: the GPU reads it as zeros and drops writes to it.
 int ReserveAmmMemory(uint64_t vaddr, size_t size) {
-    AmmPhase lock_phase("ReserveAmmMemory.operation_lock");
 	std::lock_guard<std::recursive_mutex> memory_operation_lock(g_memory_operation_mutex);
-    lock_phase.Done();
 	if (!IsAmmMemoryRange(vaddr, size)) return KERNEL_ERROR_EINVAL;
 	return ReplaceFixedRangeWithReserved(vaddr, size);
 }
@@ -3638,9 +3602,7 @@ int ReserveAmmMemory(uint64_t vaddr, size_t size) {
 // The parts of the range without pages get them; the parts with pages keep their contents and
 // take the new protection.
 int CommitAmmMemory(uint64_t vaddr, size_t size, int type, int prot) {
-    AmmPhase lock_phase("CommitAmmMemory.operation_lock");
 	std::lock_guard<std::recursive_mutex> memory_operation_lock(g_memory_operation_mutex);
-    lock_phase.Done();
 	if (!IsAmmMemoryRange(vaddr, size)) return KERNEL_ERROR_EINVAL;
 
 	std::vector<VirtualRanges::Range> ranges;
@@ -3652,11 +3614,15 @@ int CommitAmmMemory(uint64_t vaddr, size_t size, int type, int prot) {
 	for (const auto& range: ranges) {
 		if (!IsCommittedRangeType(range.type)) continue;
 		if (int result = commit(cursor, range.start - cursor); result != OK) return result;
-		if (int result = ProtectMemory(reinterpret_cast<const void*>(range.start), range.size, prot);
-		    result != OK) {
-			return result;
+		if (range.protection != prot) {
+			if (int result = ProtectMemory(reinterpret_cast<const void*>(range.start), range.size, prot);
+			    result != OK) {
+				return result;
+			}
 		}
-		RetypeMemory(range.start, range.size, type);
+		if (range.memory_type != type) {
+			RetypeMemory(range.start, range.size, type);
+		}
 		cursor = range.start + range.size;
 	}
 	return commit(cursor, vaddr + size - cursor);

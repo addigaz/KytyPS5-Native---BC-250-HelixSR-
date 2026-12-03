@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <bitset>
+#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <ctime>
@@ -50,8 +51,9 @@ public:
 	static constexpr uint32_t kSlots     = 128;
 	// The last bytes of the IB buffer are a scratch area the IB itself may write into (pipeline
 	// statistics samples); IBs must stay below it.
-	// 4 KiB of scratch slots, then two 32 KiB rings of GPU clock pairs (Pm4Translator::SetGpuTimes).
-	static constexpr uint64_t kScratchSize = 4096 + 65536;
+	// 4 KiB of scratch slots, then five 32 KiB rings of GPU clock pairs (Pm4Translator::SetGpuTimes): the gfx ring's
+	// buffers, waits and what follows its waits, the ACBs' buffers and waits.
+	static constexpr uint64_t kScratchSize = 4096 + 163840;
 	static constexpr uint64_t kSlotSize    = ((kIbSize - kScratchSize) / kSlots) & ~0xfffull;
 	// CP register shadowing's buffer S (Pm4Translator::SetCpShadow) in the gap between the last slot and the
 	// scratch area: the IB buffer is uncached for the GPU, CPU-mapped and in every CS's BO list, and no write of
@@ -86,8 +88,26 @@ public:
 		union drm_amdgpu_ctx ctx;
 		std::memset(&ctx, 0, sizeof(ctx));
 		ctx.in.op = AMDGPU_CTX_OP_ALLOC_CTX;
-		if (Ioctl(drm_fd, DRM_IOCTL_AMDGPU_CTX, &ctx) != 0) {
-			std::fprintf(stderr, "NativeSubmitter: context alloc failed: %s\n", std::strerror(errno));
+		// Keep heavy guest native GFX submissions below NORMAL priority so Kyty's short
+		// Vulkan presenter / FSR3 FrameGen submits and hlx_server (at NORMAL) are scheduled
+		// immediately at IB boundaries instead of stalling 10-18 ms behind a guest frame.
+		// KYTY_NATIVE_GPU_CTX_PRIORITY=low|very_low|normal (default: low).
+		const char* prio_env = std::getenv("KYTY_NATIVE_GPU_CTX_PRIORITY");
+		if (prio_env == nullptr || std::strcmp(prio_env, "low") == 0) {
+			ctx.in.priority = AMDGPU_CTX_PRIORITY_LOW;
+		} else if (std::strcmp(prio_env, "very_low") == 0) {
+			ctx.in.priority = AMDGPU_CTX_PRIORITY_VERY_LOW;
+		} else {
+			ctx.in.priority = AMDGPU_CTX_PRIORITY_NORMAL;
+		}
+		int r = Ioctl(drm_fd, DRM_IOCTL_AMDGPU_CTX, &ctx);
+		if (r != 0 && ctx.in.priority != AMDGPU_CTX_PRIORITY_NORMAL) {
+			std::memset(&ctx, 0, sizeof(ctx));
+			ctx.in.op = AMDGPU_CTX_OP_ALLOC_CTX;
+			r         = Ioctl(drm_fd, DRM_IOCTL_AMDGPU_CTX, &ctx);
+		}
+		if (r != 0) {
+			std::fprintf(stderr, "NativeSubmitter: context alloc failed: %s\n", std::strerror(-r));
 			return nullptr;
 		}
 
@@ -340,10 +360,38 @@ public:
 	// Queues an interrupt with context id `ctx` once the dword at `va` reaches `ref`; false when the
 	// relay's ring is full or there is no relay. Any one thread.
 	bool RelayInterrupt(uint64_t va, uint32_t ref, uint32_t ctx) { return m_kfd_relay != nullptr && m_kfd_relay->RelayInterrupt(va, ref, ctx); }
+	// Pre-doorbell gate for KFD submissions: ensures required deferred VA updates have landed and
+	// KFD TLBs have been invalidated before any doorbell is rung. Only advances m_kfd_va_changes
+	// and releases retired BOs on confirmed flush success.
+	bool PrepareKfdSubmission(bool flush) {
+		const uint64_t va_upto = m_va_upto != nullptr ? m_va_upto->load(std::memory_order_acquire) : ~0ull;
+		if (!m_gem->WaitVaDeferred(va_upto)) {
+			std::fprintf(stderr, "NativeSubmitter: KFD submission aborted; deferred GEM_VA wait failed (upto %llu)\n",
+			             static_cast<unsigned long long>(va_upto));
+			return false;
+		}
+		if (const uint64_t changes = m_gem->VaChanges(); flush && changes != m_kfd_va_changes) {
+			const double tf = NowSec();
+			const bool   ok = m_kfd_tlb_flush ? m_kfd_tlb_flush() : m_gem->FlushKfdTlb();
+			if (ok) {
+				m_kfd_va_changes = changes;
+				m_gem->ReleaseRetired(changes);
+			}
+			if (m_kfd_tlb_flushes++ < 8 || !ok) {
+				std::fprintf(stderr, "NativeSubmitter: KFD TLB flush after GEM_VA changes %s, %.1f ms\n", ok ? "done" : "FAILED",
+				             (NowSec() - tf) * 1e3);
+			}
+			if (!ok) {
+				return false;
+			}
+		}
+		return true;
+	}
+
 	// Invalidates the KFD VMIDs' TLBs without a KFD ioctl; true once done.
 	void SetKfdTlbFlush(std::function<bool()> flush) { m_kfd_tlb_flush = std::move(flush); }
-	// KYTY_NATIVE_GPU_VA_DEFER: the latest deferred page-table point among the guest buffers translated so far (the
-	// shadow's); a KFD submission waits for updates up to it only. nullptr: every deferred one.
+	// KYTY_NATIVE_GPU_VA_DEFER: latest deferred page-table point among guest buffers translated so far;
+	// a KFD submission waits for updates up to this point before invalidating TLBs and ringing doorbell.
 	void SetVaUpto(const std::atomic<uint64_t>* upto) { m_va_upto = upto; }
 
 	// KYTY_NATIVE_GPU_KFD_QUEUES: compute submissions to the ring indexes in `rings` (bits below
@@ -437,10 +485,13 @@ public:
 				slot = i;
 			}
 		}
-		for (uint32_t i = 0; i < kSlots && slot == kSlots; i++) {
-			if (WaitSeq(m_slot[i].seq, 0.0, m_slot[i].target)) {
-				m_slot[i].seq = 0;
-				slot = i;
+		if (slot == kSlots) {
+			for (const uint32_t i: SlotsByAge()) {
+				if (WaitSeq(m_slot[i].seq, 0.0, m_slot[i].target)) {
+					m_slot[i].seq = 0;
+					slot = i;
+					break;
+				}
 			}
 		}
 		if (slot == kSlots) {
@@ -639,7 +690,8 @@ public:
 		const uint32_t slot = slots[0];
 		__sync_synchronize();
 
-		if (std::getenv("KYTY_NATIVE_GPU_KFD_TRACE") != nullptr && m_trace_submits < 24) {
+		static const bool kfd_trace = std::getenv("KYTY_NATIVE_GPU_KFD_TRACE") != nullptr; // per submission: read once
+		if (kfd_trace && m_trace_submits < 24) {
 			m_trace_submits++;
 			std::fprintf(stderr, "submit: ip %u ring %u, %zu dwords, slot %u, %s\n", target.ip_type, target.ring, ib.size(), slot,
 			             Queue(target) != nullptr && m_async ? "KFD queue" : "CS");
@@ -658,21 +710,12 @@ public:
 				return v == nullptr || v[0] == '\0' ? -1 : (v[0] == '1' ? 1 : 0);
 			}();
 			const bool flush = flush_env == 1 || (flush_env == -1 && m_kfd_tlb_flush);
-			// The page-table updates the title's mapping calls left (KYTY_NATIVE_GPU_VA_DEFER) land before the queue
-			// runs anything, and before the TLB flush below, which must not run ahead of them.
-			m_gem->WaitVaDeferred(m_va_upto != nullptr ? m_va_upto->load(std::memory_order_acquire) : ~0ull);
-			m_gem->RefreshVaCompletion();
-            if (const uint64_t changes = m_gem->VaChanges(); flush && m_kfd_va_changes.Needs(changes)) {
-				const double tf = NowSec();
-				const bool   ok = m_kfd_tlb_flush ? m_kfd_tlb_flush() : m_gem->FlushKfdTlb();
-                m_kfd_va_changes.Acknowledge(changes,ok);
-                if (ok && !m_gem->HasDelayedVaCompletion()) {
-                    m_gem->ReleaseRetired(changes);
-                }
-				if (m_kfd_tlb_flushes++ < 8 || !ok) {
-					std::fprintf(stderr, "NativeSubmitter: KFD TLB flush after GEM_VA changes %s, %.1f ms\n", ok ? "done" : "FAILED",
-					             (NowSec() - tf) * 1e3);
-				}
+			if (!PrepareKfdSubmission(flush)) {
+				// Never advance m_kfd_va_changes, release retired BOs, or ring the KFD doorbell
+				// after a failed deferred VA wait or failed TLB invalidation.
+				res.err       = -EIO;
+				res.timed_out = true;
+				return res;
 			}
 			const double t0 = NowSec();
 			uint64_t     seq = 0;
@@ -864,6 +907,13 @@ public:
 		if (const KfdQueue* q = Queue(target); q != nullptr) {
 			return q->Wait(seq, timeout_sec) ? 0 : 1;
 		}
+		// A ring's submissions end in order and its sequence numbers only grow: one known to have ended tells of every
+		// earlier one, with no ioctl. The streamed DCB's slot search asked the kernel about one slot after another,
+		// 65,000 WAIT_CS a second on one thread (a title on the BC-250), most for slots long done.
+		std::atomic<uint64_t>* done = DoneSeq(target);
+		if (done != nullptr && seq != 0 && seq <= done->load(std::memory_order_acquire)) {
+			return 0;
+		}
 		union drm_amdgpu_wait_cs w;
 		std::memset(&w, 0, sizeof(w));
 		struct timespec ts;
@@ -875,7 +925,26 @@ public:
 		w.in.ring    = target.ring;
 		w.in.ctx_id  = m_ctx;
 		const int r  = Ioctl(m_drm_fd, DRM_IOCTL_AMDGPU_WAIT_CS, &w);
+		if (r == 0 && w.out.status == 0 && done != nullptr) {
+			uint64_t known = done->load(std::memory_order_relaxed);
+			while (known < seq && !done->compare_exchange_weak(known, seq, std::memory_order_release, std::memory_order_relaxed)) {
+			}
+		}
 		return r != 0 ? r : (w.out.status == 0 ? 0 : 1);
+	}
+	// The highest sequence of `target`'s ring known to have ended (amdgpu CS rings; nullptr for an out-of-range one).
+	std::atomic<uint64_t>* DoneSeq(RingTarget target) {
+		return target.ip_type < kDoneIps && target.ring < kDoneRings ? &m_done_seq[target.ip_type][target.ring] : nullptr;
+	}
+	// The slots outside `taken` in the order they were last submitted, oldest first: the oldest is the likeliest to
+	// have ended, and once it has, the done-sequence answers for the others of its ring.
+	std::array<uint32_t, kSlots> SlotsByAge() const {
+		std::array<uint32_t, kSlots> by_age {};
+		for (uint32_t i = 0; i < kSlots; i++) {
+			by_age[i] = i;
+		}
+		std::sort(by_age.begin(), by_age.end(), [this](uint32_t a, uint32_t b) { return m_slot[a].order < m_slot[b].order; });
+		return by_age;
 	}
 	// The watchdog's look at a submission: WaitSeqStatus without waiting.
 	int PollSeq(uint64_t seq, RingTarget target = {}) { return WaitSeqStatus(seq, 0.0, target); }
@@ -1196,6 +1265,8 @@ private:
 		return ctx.out.state.flags != 0;
 	}
 
+	friend struct GemBackingMappingTest;
+
 	int      m_drm_fd    = -1;
 	uint32_t m_ctx       = 0;
 	uint32_t m_ib_handle = 0;
@@ -1212,7 +1283,7 @@ private:
 	KfdQueue*   m_kfd_relay = nullptr; // CreateKfdRelay
 	uint32_t    m_kfd_rings = 0;                     // ring indexes whose submissions go to KFD queues
 	uint32_t    m_kfd_count = 0;                     // KFD queues created (EnableKfdQueues)
-	VmFlushGeneration m_kfd_va_changes;                // GemBacking::VaChanges at the last KFD TLB flush
+	uint64_t    m_kfd_va_changes = 0;                // GemBacking::VaChanges at the last KFD TLB flush
 	uint32_t    m_kfd_tlb_flushes = 0;
 	std::array<uint32_t, kMaxKfdQueues> m_kfd_priority = [] {
 		std::array<uint32_t, kMaxKfdQueues> a {};
@@ -1242,7 +1313,7 @@ private:
 				return i;
 			}
 		}
-		for (uint32_t i = 0; i < kSlots; i++) {
+		for (const uint32_t i: SlotsByAge()) {
 			if (!taken[i] && WaitSeq(m_slot[i].seq, 0.0, m_slot[i].target)) {
 				m_slot[i].seq = 0;
 				return i;
@@ -1288,6 +1359,8 @@ private:
 	std::vector<uint32_t> m_part_guard;   // SetGfxPartGuard
 	uint64_t m_slot_order = 0;
 	SlotUse  m_slot[kSlots];
+	static constexpr uint32_t kDoneIps = 4, kDoneRings = 8;
+	std::atomic<uint64_t> m_done_seq[kDoneIps][kDoneRings] {}; // DoneSeq
 	uint32_t m_compute_rings = 0; // bitmask from AMDGPU_INFO_HW_IP_INFO
 	uint32_t m_gfx_rings     = 1; // the same for the graphics rings
 	std::vector<uint32_t> m_gds_handles; // GDS, GWS and OA buffers listed in every submission
