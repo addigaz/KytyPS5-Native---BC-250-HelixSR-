@@ -1,17 +1,23 @@
-# Beta 12 build and provenance
+# Beta 16 build and packaging
 
-The release contains the selected Neon core (fast and serial ZArchive/KYL4 variants) and preserved Beta 11 compatibility backends. Runtime files have individual hashes in FILES.sha256, and binary provenance is recorded in BUILD-MANIFEST.json. The selected core was incrementally rebuilt and relinked against the previously tested Neon objects; a clean, reproducible full build on a second machine has not yet been performed. The source branch supplies the integrated changes and the stable libm ABI option. Do not treat the incremental build as bit-reproducible.
+Beta 16 reuses the validated launcher assets and native code from the existing package. Its launcher is republished after the portability changes. Only the archive object is rebuilt for the fast and serial consolidated core relinks; the existing Beta 16 emulator objects and archive libraries are retained. The candidate package was assembled and tested on CachyOS BC-250.
 
-To build the consolidated core from source on a compatible Linux x86-64-v3 build host, clone the release tag and initialize submodules:
+A from-source build of the consolidated backend uses the release source, its Git submodules, and the dependency revisions pinned by CMake:
 
 ```bash
 git submodule update --init --recursive
-cmake -S . -B build-fast -G Ninja -DCMAKE_BUILD_TYPE=Release -DKYTY_ZARCHIVE_LZ4=ON -DKYTY_ZARCHIVE_FAST=ON -DKYTY_PORTABLE_LIBM=ON
-cmake --build build-fast --target kyty_emulator
-cmake -S . -B build-serial -G Ninja -DCMAKE_BUILD_TYPE=Release -DKYTY_ZARCHIVE_LZ4=ON -DKYTY_ZARCHIVE_FAST=OFF -DKYTY_PORTABLE_LIBM=ON
-cmake --build build-serial --target kyty_emulator
+cmake -S . -B build-fast -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DKYTY_ZARCHIVE_LZ4=ON -DKYTY_ZARCHIVE_FAST=ON -DKYTY_PORTABLE_LIBM=ON
+cmake --build build-fast --target kyty_emulator archive_file_tests
+cmake -S . -B build-serial -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DKYTY_ZARCHIVE_LZ4=ON -DKYTY_ZARCHIVE_FAST=OFF -DKYTY_PORTABLE_LIBM=ON
+cmake --build build-serial --target kyty_emulator archive_file_tests
+dotnet publish beta/launcher/src/KytyPS5.Launcher/KytyPS5.Launcher.csproj \
+  -c Release -r linux-x64 --self-contained false -o launcher-publish
 ```
 
-CMake may fetch pinned dependency revisions. Install C/C++ toolchain, Ninja, Git, appropriate development headers, LZ4, Vulkan/XCB and other upstream dependencies. A build on a newer distribution may import newer glibc symbols beyond the stable math wrappers; check with beta/packaging/check-native-abi.py and build in an appropriate compatibility environment if targeting older distributions. The portable launcher is built with .NET 10 from beta/launcher. The MIT HLX helper sources are in beta/hlx-helper, and the LOD helper source is tools/bc250-lodhw/kyty-lodhw.c. Exact legacy backends and third-party runtime inventory are from Beta 11, whose source release remains available on the GitHub releases page.
+Build dependencies include Clang or GCC, Ninja, Git, the .NET 10 SDK, the LZ4, Vulkan, XCB and other host development packages required by CMake. The HLX helper is built through `beta/hlx-helper/build.sh`, with the separately supplied vendor SDK headers specified there. The optional privileged GPU helper source is `tools/bc250-lodhw/kyty-lodhw.c`.
 
-beta/packaging/package-final.py packages an already staged AppDir, not a dependency downloader. To regenerate containers from a staged runtime, run it with AppDir and output directory, then manifest, appimage (with appimagetool), tar or zip. The older Beta 11 integration records and scripts are historical, not instructions for a fresh Beta 12 build. Third-party license notices and source links are included with the binary release.
+Starting with the validated Beta 16 GUI AppDir, overlay the updated launcher, packaging files and archive-enabled ELF variants. Use `beta/packaging/stage-beta16.sh` for the overlay and `beta/packaging/package-final.py` for the file checksums and distribution containers. The build manifest records each backend hash, and `check-native-abi.py` records per-ELF direct import versions, RPATH/RUNPATH and SONAME requirements. ELF imports give lower bounds. Startup was exercised against the host libraries listed in the validation report.
+
+The incremental binaries do not have a verified bit-for-bit clean build. Before public distribution, the corresponding source review must cover the exact inherited compatibility backends, both reference executables and bundled third-party components. See [SOURCE-PROVENANCE.md](SOURCE-PROVENANCE.md).

@@ -1,5 +1,21 @@
-# Selected upstream changes
+# Beta 16 source provenance
 
-Superkeka dev integration and original Kyty work; MastaG bc250 revision 018752a7bed2ad154c16e2c5e899d44349afcaf8. This release is a reviewed snapshot, not an upstream history replacement.
+KytyPS5-Native traces back to Superkeka's native project and the original Kyty contributors. Beta 16 retains the public project history and the Beta 12 through Beta 15 integration commits.
 
-MastaG contributions include FFT reverb, two-level convolution (d08fb0c), async ACM (dbb82ca), adjacent unmaps (193011bb), DualSense cache (018752a), Bluetooth rumble fallback (c413e42), despeckle (bee59df), direct memory override (b1d9d8d), APR lookahead (ad69ba7/d28db5a), kernel detection (650efc1), optional zswap controls (a106a86), HDR and UI/XML experiments adapted with Neon-specific safety checks. Original upstream repositories retain full commit history. Neon PM4 and Codex frame-generation changes retained; Garlic, kernel-aware PRT and experimental HDR not enabled.
+| Component | Origin |
+|---|---|
+| Beta 16 source baseline | `110a59c61bb666f887bb7d3009a1c9bb400f0840` |
+| Beta 12 public baseline | `b5fb2729e5cb3c2a9535a68b1655fe3974e528a2` |
+| Consolidated Neon object build base | `a5473df171b1e1214ceffca48a323fb89121c0bc`, with selected object substitutions carried forward from Beta 12–16 |
+| MastaG integrations | The Beta 12 snapshot includes `018752a7bed2ad154c16e2c5e899d44349afcaf8`. Beta 15 incorporates APR defaults from `5ced39cff` |
+| ZArchive | Exzap/ZArchive `d2c717730092c7bf8cbb033b12fd4001b7c4d932` with the reader patches under `3rdparty/patches` |
+| Zstandard | facebook/zstd `f8745da6ff1ad1e7bab384bd1f9d742439278e99` |
+| MastaG reference input | Package `kytyps5-native-git` version `20261203.r4809.ga579aaa-90`, MastaG revision `a579aaad790ee358f6e4a08728199330058b937c` |
+| Superkeka Dev reference input | Upstream nightly `nightly-2026-12-01-6291131`, revision `62911313d595505aef5b58e40dbbd35911b81d5a` |
+| Compatibility upscaler and Astro input | Relink from compatibility build base `5d25be8f968319feb85494cb97bdf9547cd21bf0` and menu worktree at `c66e93212f045bfee97c4cb510e2c8cd59f74fe3`, with additional working-tree modifications |
+| Launcher | SharpEmu-derived source under `beta/launcher` |
+| Runtime registry and odes | `beta/packaging/runtime-settings.json` and `beta/packaging/tributes` |
+
+The release source contains the current consolidated code, launcher, settings registry, build switches, staging scripts, and unmodified contributor odes. For the supplied incremental native build, some older objects precede the source baseline and the compatibility worktrees carry local changes. Their complete exact corresponding source and local build recipes still need reconciliation before public binary publication. The MastaG reference package identifies an upstream commit and package build-rule hash. The matching package recipe and downstream changes have not been verified. See the candidate build manifest for exact binary hashes.
+
+[CachyOS Proton](https://github.com/CachyOS/proton-cachyos) supplied the legacy D3D12/DXGI bridge copies in the staging input. The verified official HelixSR ZIP and Proton runtime are user-supplied for the candidate. [Superkeka upstream](https://github.com/superkeka/KytyPS5-Native) · [MastaG upstream](https://github.com/MastaG/KytyPS5-Native) · [HelixSR](https://github.com/lonewolf0622/HelixSR)

@@ -112,7 +112,7 @@ internal static class KytyBridge
         new("shaderFolder", "Shader dump folder", "Patches / Advanced", "", null, "--shader-log-folder"),
         new("bufferFolder", "Command-buffer dump folder", "Patches / Advanced", "", null, "--command-buffer-dump-folder"),
         new("printfFolder", "Guest printf output file", "Patches / Advanced", "", null, "--printf-output-file"),
-    };
+    }.Concat(ImplementationSettings.Options()).ToArray();
 
     public static List<string> ImportKytyGameFolders()
     {
@@ -162,8 +162,11 @@ internal static class KytyBridge
             if (!File.Exists(file)) continue;
             try
             {
-                foreach (var (key, value) in JsonSerializer.Deserialize<Dictionary<string,string>>(File.ReadAllText(file)) ?? [])
-                    if (file == gameProfile || !GameRuntimeTuning.IsSetting(key)) result[key] = value;
+                var layer = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(file)) ?? [];
+                ImplementationSettings.NormalizeLayer(layer);
+                if (layer.GetValueOrDefault(ImplementationSettings.DefaultsOnly) == "1")
+                    ImplementationSettings.ClearOverrides(result);
+                foreach (var (key, value) in layer) result[key] = value;
             }
             catch (Exception error) { Console.Error.WriteLine($"[KytyBridge] Invalid options {file}: {error.Message}"); }
         }
@@ -311,12 +314,31 @@ internal static class KytyBridge
         if (gamePath is not null && clearMenuPreferences) File.Delete(file + ".menu.json");
     }
 
-    public static void UpdateProfile(string? titleId, string? gamePath, Action<Dictionary<string, string>> update, bool clearMenuPreferences = true)
+    public static void UpdateProfile(string? titleId, string? gamePath, Action<Dictionary<string, string>> update,
+        bool clearMenuPreferences = true, string? menuSetting = null)
     {
         var file = ProfileFile(titleId, gamePath);
         var values = File.Exists(file) ? JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(file)) ?? [] : [];
+        ImplementationSettings.NormalizeLayer(values);
         update(values);
         Save(titleId, gamePath, values, clearMenuPreferences);
+        if (gamePath is not null && menuSetting is not null)
+        {
+            var menu = file + ".menu.json";
+            if (!File.Exists(menu)) return;
+            try
+            {
+                var menuValues = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(menu));
+                if (menuValues is null || !menuValues.Remove(menuSetting)) return;
+                var temp = menu + ".launcher-new";
+                File.WriteAllText(temp, JsonSerializer.Serialize(menuValues));
+                File.Move(temp, menu, overwrite: true);
+            }
+            catch (JsonException)
+            {
+                // A malformed sidecar is already ignored by Load.
+            }
+        }
     }
 
     internal static XDocument ReadXmlPatch(string path)
@@ -578,9 +600,8 @@ internal static class KytyBridge
             env["KYTY_FRAMEGEN"] = "off";
         }
 
-        // The selector restores these only after matching the tested GTA VI executable.
-        if (cleanUpstream && GameRuntimeTuning.SupportsVersion(titleId, gameContentVersion))
-            GameRuntimeTuning.Apply(values, env);
+        ImplementationSettings.Apply(values, env, titleId,
+            cleanUpstream && GameRuntimeTuning.SupportsVersion(titleId, gameContentVersion));
 
         var exe = EmulatorPath;
         if (!File.Exists(exe)) throw new FileNotFoundException("BC-250 Kyty emulator executable not found", exe);

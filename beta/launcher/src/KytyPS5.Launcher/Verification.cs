@@ -14,6 +14,9 @@ internal static class Verification
         Directory.CreateDirectory(root);
         // The generic checks run without the package's per-title defaults; a dedicated check covers them below.
         var testBundle = Path.Combine(root, "bundle");
+        Directory.CreateDirectory(testBundle);
+        var registry = Path.Combine(previousBundle ?? AppContext.BaseDirectory, "runtime-settings.json");
+        File.Copy(registry, Path.Combine(testBundle, "runtime-settings.json"));
         Environment.SetEnvironmentVariable("KYTYPS5_BUNDLE_ROOT", testBundle);
         Environment.SetEnvironmentVariable("KYTYPS5_PROFILE_ROOT", root);
         Environment.SetEnvironmentVariable("KYTYPS5_CONFIG_ROOT", Path.Combine(root, "config"));
@@ -36,8 +39,14 @@ internal static class Verification
             Check(Game.Scan(settings).Count == 1, "Nested library scan deduplicates installs");
             settings.ExcludedGames.Add(eboot); Check(Game.Scan(settings).Count == 0, "Excluded games remain excluded");
             Check(KytyBridge.Options.Select(o => o.Id).Distinct().Count() == KytyBridge.Options.Count, "All native setting IDs are unique");
-            Check(KytyBridge.Options.Count == 77 && KytyBridge.Options.Any(o => o.Id == "upscale_preset") && KytyBridge.Options.Any(o => o.Id == "archive_reader"), "Complete native settings manifest including upscaling");
+            Check(KytyBridge.Options.Count == 121 && KytyBridge.Options.Any(o => o.Id == "upscale_preset") && KytyBridge.Options.Any(o => o.Id == "archive_reader"), "Complete native settings manifest including upscaling");
             Check(KytyBridge.Build(eboot, game.TitleId).Environment["KYTYPS5_ARCHIVE_READER"] == "fast", "Fast archive reader is the default");
+            Check(!KytyBridge.Build(eboot, game.TitleId).Environment.ContainsKey("KYTYPS5_RUNTIME_OVERRIDES"), "Default implementation preserves original runtime configuration");
+            KytyBridge.Save(game.TitleId, eboot, new Dictionary<string, string> { ["runtime_preset"] = "mastag", ["tuning:KYTY_AMM_SKIP_RESERVED_UNMAP"] = "0" });
+            var implementation = KytyBridge.Build(eboot, game.TitleId).Environment;
+            Check(implementation["KYTYPS5_RUNTIME_PRESET"] == "mastag" && implementation["KYTYPS5_RUNTIME_OVERRIDES"] == """{"KYTY_AMM_SKIP_RESERVED_UNMAP":"0"}""", "Implementation preset and explicit zero survive launcher filtering");
+            KytyBridge.Save(game.TitleId, eboot, new Dictionary<string, string>());
+
             KytyBridge.Save(game.TitleId, eboot, new Dictionary<string, string> { ["archive_reader"] = "compatibility" });
             Check(KytyBridge.Build(eboot, game.TitleId).Environment["KYTYPS5_ARCHIVE_READER"] == "compatibility", "Serial archive fallback is selectable");
             KytyBridge.Save(game.TitleId, eboot, new Dictionary<string, string> { ["archive_reader"] = "fast" });
@@ -271,6 +280,7 @@ internal static class Verification
                 "Close-on-launch handoff result is consumed once on GUI relaunch");
 
             RuntimeTuningVerification.Run(root, previousBundle, Check);
+            PerformanceVerification.Run(root, previousBundle, Check);
             Console.WriteLine($"{passed} checks passed; {KytyBridge.Options.Count} native settings retained."); return 0;
         }
         catch (Exception e) { Console.Error.WriteLine(e); return 1; }

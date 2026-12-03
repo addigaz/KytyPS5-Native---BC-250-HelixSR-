@@ -138,45 +138,56 @@ void RenderContext::MapMemory(uint64_t vaddr, uint64_t size) {
 }
 
 void RenderContext::UnmapMemory(uint64_t vaddr, uint64_t size) {
+	const std::pair<uint64_t, uint64_t> range {vaddr, size};
+	UnmapMemoryBatch(std::span(&range, 1));
+}
+
+void RenderContext::UnmapMemoryBatch(std::span<const std::pair<uint64_t, uint64_t>> ranges) {
+	if (ranges.empty()) return;
 	if (CommandScheduler::InDeferredOperation()) {
-		EXIT("unsupported memory unmap from an asynchronous GPU completion, "
-		     "addr=0x%016" PRIx64 " size=0x%016" PRIx64 "\n",
-		     vaddr, size);
+		EXIT("unsupported memory unmap from an asynchronous GPU completion\n");
 	}
-	// The AMM window under native rendering: draws, dispatches and DMA of the title run on the GPU natively, so
-	// Kyty's own caches never take ranges there, and an unmap does not wait for the GPU thread (it may be busy
-	// with a whole frame's tail: AMM unmaps, and AMM maps, which clear their target first, waited 20-60 ms each,
-	// behind them the title's whole APR ring).
-	// KYTY_AMM_UNMAP_SYNC=1 sends these through the GPU thread as before.
+	// Superkeka's native AMM fast path: no renderer caches in this window.
 	static const bool unmap_sync = [] {
 		const char* v = std::getenv("KYTY_AMM_UNMAP_SYNC");
-		return v != nullptr && v[0] == '1';
+		return v && v[0] == '1';
 	}();
-	if (!unmap_sync && NativeGpu::PrimaryRendering() && vaddr >= LibKernel::Memory::kExtendedMemoryBase &&
-	    vaddr + size <= LibKernel::Memory::kExtendedMemoryBase + LibKernel::Memory::kExtendedMemorySize) {
+	if (!unmap_sync && NativeGpu::PrimaryRendering() &&
+	    std::all_of(ranges.begin(), ranges.end(), [](const auto& r) {
+		    return r.first >= LibKernel::Memory::kExtendedMemoryBase &&
+		           r.first + r.second <= LibKernel::Memory::kExtendedMemoryBase + LibKernel::Memory::kExtendedMemorySize;
+	    })) {
 		std::lock_guard lock(m_mapped_ranges_mutex);
-		m_mapped_ranges.Subtract(vaddr, size);
+		for (const auto& [vaddr, size]: ranges) m_mapped_ranges.Subtract(vaddr, size);
 		return;
 	}
-	const auto unmap = [this, vaddr, size] {
-		// Check cache ownership on the GPU thread. Guest-memory callbacks can still
-		// access a range with no cached data, so they must finish before it is unmapped.
-		if (m_command_scheduler.Active() &&
-		    (m_buffer_cache.IsRegionRegistered(vaddr, size) ||
-		     m_texture_cache.IsRegionRegistered(vaddr, size) ||
-		     m_command_scheduler.HasPendingPriorityOperations())) {
-			const auto tick = m_command_scheduler.CurrentTick();
-			m_command_scheduler.Finish();
-			m_command_scheduler.WaitPriorityOperations(tick);
+	static const bool isolate = [] {
+		const char* v = std::getenv("KYTY_AMM_SKIP_PRESENT_DRAIN");
+		return v && v[0] == '1';
+	}();
+	const auto unmap = [this, ranges] {
+		for (const auto& [vaddr, size]: ranges) {
+			const bool active = m_command_scheduler.Active();
+			const bool registered = active && (m_buffer_cache.IsRegionRegistered(vaddr, size) ||
+			                                    m_texture_cache.IsRegionRegistered(vaddr, size));
+			const bool pending = active && m_command_scheduler.HasPendingPriorityOperations();
+			// MastaG: only classified host-presentation callbacks on native
+			// primary, uncached ranges may avoid draining. Unknown or memory
+			// callbacks retain the original lifetime barrier.
+			const bool drain = pending && (!isolate || !NativeGpu::PrimaryRendering() ||
+			                               registered || m_command_scheduler.HasPendingMemoryPriorityOperations());
+			if (registered || drain) {
+				const auto tick = m_command_scheduler.CurrentTick();
+				m_command_scheduler.Finish();
+				m_command_scheduler.WaitPriorityOperations(tick);
+			}
+			m_buffer_cache.InvalidateMemory(vaddr, size);
+			m_texture_cache.UnmapMemory(vaddr, size);
+			m_image_heap.UnmapMemory(vaddr, size);
+			std::lock_guard lock(m_mapped_ranges_mutex);
+			m_mapped_ranges.Subtract(vaddr, size);
 		}
-		m_buffer_cache.InvalidateMemory(vaddr, size);
-		m_texture_cache.UnmapMemory(vaddr, size);
-		m_image_heap.UnmapMemory(vaddr, size);
-		std::lock_guard lock(m_mapped_ranges_mutex);
-		m_mapped_ranges.Subtract(vaddr, size);
 	};
-	// Shutdown still owns the GPU while queued rendering drains, but its command lane no
-	// longer accepts external work. Use the guest GPU's state for the teardown route.
 	if (m_gpu == nullptr || m_gpu->IsStopping()) {
 		unmap();
 		return;

@@ -5714,6 +5714,9 @@ private:
 				AppendStreamWaitLocked(batch, n, hcs != nullptr && hcs->EndOn(false));
 			}
 			const uint64_t before = m_last_seq;
+			// Snapshot before submission: a concurrent mapping change must
+			// cause renewal, not be mistaken for part of the submitted head.
+			m_stream_head_generation = m_gem->VaChanges();
 			SubmitBufferLocked(batch, 0, true); // it chains on: the job ends where the stream does
 			if (m_disabled || m_last_seq == before) {
 				m_stream = StreamState::Off; // the CS never ran: no CP waits for the trampoline
@@ -5733,7 +5736,12 @@ private:
 		// KYTY_NATIVE_GPU_VA_DEFER: if this continuation requires a newer deferred VA point than the stream
 		// head's CS covered, break the stream (even on the final chunk) and start a fresh synchronized CS.
 		const uint64_t required_va = (m_acb_rings ? m_jobs_va_gfx : m_jobs_va_all).load(std::memory_order_acquire);
-		if (required_va > m_stream_head_va) {
+		static const bool renew_on_remap = [] {
+			const char* v = std::getenv("KYTY_NATIVE_GPU_STREAM_VM_RENEW");
+			return v && v[0] == '1';
+		}();
+		const bool changed = renew_on_remap && m_gem->VaChanges() != m_stream_head_generation;
+		if (changed || required_va > m_stream_head_va) {
 			PublishStreamLocked(m_stream_pending, 0, 0);
 			m_stream       = StreamState::Off;
 			m_cp_stream_on = false;
@@ -7391,6 +7399,7 @@ private:
 	uint32_t    m_stream_pending    = 0;      // the trampoline the CP waits for now
 	uint64_t    m_stream_head_seq   = 0;
 	uint64_t    m_stream_head_va    = 0;
+	uint64_t    m_stream_head_generation = 0;
 	std::atomic<uint64_t> m_jobs_va_all {0};
 	std::atomic<uint64_t> m_jobs_va_gfx {0};
 	size_t      m_stream_handles    = 0;

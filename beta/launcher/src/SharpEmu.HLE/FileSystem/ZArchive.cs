@@ -40,6 +40,7 @@ public sealed class ZArchive : IDisposable
     private readonly ulong _dataOffset;
     private readonly ulong _dataSize;
     private readonly bool _lz4;
+    public bool IsKyl4 => _lz4;
     [DllImport("liblz4.so.1", CallingConvention = CallingConvention.Cdecl)]
     private static extern int LZ4_decompress_safe(byte[] source, byte[] destination, int sourceSize, int destinationCapacity);
     private readonly object _gate = new();

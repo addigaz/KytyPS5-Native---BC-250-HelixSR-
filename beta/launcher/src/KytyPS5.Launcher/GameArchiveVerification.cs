@@ -60,6 +60,15 @@ internal static class GameArchiveVerification
         check(lzGame.Name == "LZ4 game" && lzGame.Version == "05.000.000", "KYL4 compressed metadata loads");
         check(Game.Scan(new Preferences { GameFolders = [lz] }).Single().Path == lz, "KYL4 appears in game library");
         check(KytyBridge.Build(lz, lzGame.TitleId).Arguments[1] == lz + "!/Game folder", "KYL4 nested root passes through to native runtime");
+        var renamed = Path.Combine(library, "ゲーム archive.lz4");
+        File.Move(lz, renamed);
+        check(Game.Scan(new Preferences { GameFolders = [renamed] }).Single().Name == "LZ4 game" &&
+            KytyBridge.Build(renamed, lzGame.TitleId).Arguments[1] == renamed + "!/Game folder",
+            "A valid KYL4 archive can use the .lz4 extension");
+        var wrongCodec = Path.Combine(library, "standard.lz4");
+        File.Copy(archive, wrongCodec);
+        check(Game.Scan(new Preferences { GameFolders = [wrongCodec] }).Count == 0,
+            "The .lz4 extension requires the KYL4 archive structure");
     }
 
     [DllImport("liblz4.so.1", CallingConvention = CallingConvention.Cdecl)]

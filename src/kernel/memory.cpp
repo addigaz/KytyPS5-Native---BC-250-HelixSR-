@@ -1401,9 +1401,18 @@ bool PhysicalMemory::Available(uint64_t search_start, uint64_t search_end, size_
 // The smallest free range that holds it all, placed so it stays inside one GEM block (16 MiB) where that range allows;
 // otherwise the lowest free addresses first. KYTY_AMM_FIRST_FIT=1: always the lowest free addresses first, as before.
 bool PhysicalMemory::ReserveAutomatic(uint64_t size, PhysicalRanges* ranges) {
-	static const bool first_fit = [] {
+	// Keep the tested Dmoraza block-aware algorithm as default. The other
+	// implementations are independent strategies, not aliases for the same path.
+	static const int pool_policy = [] {
+		const char* policy = std::getenv("KYTY_AMM_POOL_POLICY");
+		if (policy && std::strcmp(policy, "superkeka-main") == 0) return 2;
+		if (policy && std::strcmp(policy, "superkeka-dev") == 0) return 0;
+		if (policy && std::strcmp(policy, "mastag") == 0) return 1;
+		if (policy && std::strcmp(policy, "dmoraza") == 0) return 0;
 		const char* v = std::getenv("KYTY_AMM_FIRST_FIT");
-		return v != nullptr && v[0] == '1';
+		const char* m = std::getenv("KYTY_AMM_POOL_FIRST_FIT");
+		if ((v && v[0] == '1') || (m && m[0] == '1')) return 2;
+		return m ? 1 : 0;
 	}();
 	auto take = [&] {
 		for (const auto& [offset, length]: *ranges) {
@@ -1411,7 +1420,21 @@ bool PhysicalMemory::ReserveAutomatic(uint64_t size, PhysicalRanges* ranges) {
 		}
 		return true;
 	};
-	if (first_fit) {
+	// MastaG 204770cfd: smallest whole free range, no 16 MiB alignment bias.
+	if (pool_policy == 1) {
+		auto best = m_automatic_free.end();
+		for (auto it = m_automatic_free.begin(); it != m_automatic_free.end(); ++it) {
+			if (it->second >= size && (best == m_automatic_free.end() || it->second < best->second)) {
+				best = it;
+				if (it->second == size) break;
+			}
+		}
+		if (best != m_automatic_free.end()) {
+			ranges->emplace_back(best->first, size);
+			return take();
+		}
+	}
+	if (pool_policy != 0) {
 		for (const auto& [start, available]: m_automatic_free) {
 			const auto length = std::min(size, available);
 			ranges->emplace_back(start, length);
@@ -2204,16 +2227,46 @@ static void FreeCallbacks(const std::vector<VirtualRanges::Range>& ranges) {
 // Reserved fragments and holes hold nothing the GPU can cache, so each run of adjacent committed
 // fragments is unmapped from the GPU with one call.
 static void UnmapGpuRanges(const std::vector<VirtualRanges::Range>& ranges) {
+	static const bool batch_on = [] {
+		const char* v = std::getenv("KYTY_AMM_RENDERER_BATCH");
+		return v && v[0] == '1';
+	}();
+	// MastaG renderer batching: only direct ranges, not flexible/external/runtime
+	// owners. Native unbind hooks run before the renderer; the operation lock
+	// stays held until all invalidations finish.
+	bool eligible = batch_on && g_gpu_resources != nullptr &&
+	    std::all_of(ranges.begin(), ranges.end(), [](const auto& range) {
+		    return IsReservedRangeType(range.type) || range.type == VirtualRangeType::Direct;
+	    });
+	std::vector<std::pair<uint64_t, uint64_t>> runs;
 	for (size_t i = 0; i < ranges.size(); i++) {
 		if (IsReservedRangeType(ranges[i].type)) continue;
 		const auto start = ranges[i].start;
-		auto       end   = start + ranges[i].size;
+		auto end = start + ranges[i].size;
 		while (i + 1 < ranges.size() && ranges[i + 1].start == end &&
 		       !IsReservedRangeType(ranges[i + 1].type)) {
 			end += ranges[++i].size;
 		}
-		UnmapGpuRange(start, end - start);
+		if (!batch_on) {
+			UnmapGpuRange(start, end - start);
+			continue;
+		}
+		runs.emplace_back(start, end - start);
+		eligible = eligible && IsGpuAddressRange(start, end - start);
 	}
+	if (!batch_on) return;
+	if (!eligible || runs.size() < 2) {
+		for (const auto& [start, size]: runs) UnmapGpuRange(start, size);
+		return;
+	}
+#if defined(KYTY_VIRTUAL_MEMORY_ALLOCATION_TESTS)
+	if (g_test_gpu_range != nullptr)
+		for (const auto& [start, size]: runs) g_test_gpu_range(false, start, size);
+#endif
+#if KYTY_GEM_BACKING_SUPPORTED
+	for (const auto& [start, size]: runs) NativeGpuUnbindGpuRange(start, size);
+#endif
+	GetGpuResources().UnmapMemoryBatch(runs);
 }
 
 // Unmaps the ranges from the GPU, releases their owners and applies the caller's commit in one
@@ -2752,7 +2805,16 @@ static int MapDirectMemory(void** addr, size_t len, int prot, int flags,
 	CopyVirtualRangeName(range_name, name);
 	uint64_t out_addr = 0;
 	if (target != 0) {
-		UnmapGpuRange(target, len);
+		// MastaG: only a fully reserved span can avoid the renderer unmap.
+		// Direct, flexible and external owners retain the original barriers.
+		static const bool skip_reserved_unmap = [] {
+			const char* v = std::getenv("KYTY_AMM_SKIP_RESERVED_UNMAP");
+			return v && v[0] == '1';
+		}();
+		if (!(skip_reserved_unmap && replace_target &&
+		      replaced_type == VirtualRangeType::Reserved && IsReservedSpan(target, len))) {
+			UnmapGpuRange(target, len);
+		}
 		std::lock_guard state(g_memory_state_mutex);
 		if (replaced_type == VirtualRangeType::Direct) {
 			for (const auto& old: replaced) {

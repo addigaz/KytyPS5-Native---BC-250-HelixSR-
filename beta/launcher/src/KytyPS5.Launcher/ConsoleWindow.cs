@@ -23,6 +23,7 @@ internal sealed partial class ConsoleWindow : Window
     private readonly TextBlock _hints = Text("", 18, "#D4DFED");
     private readonly TextBlock _clock = Text("", 20);
     private readonly TextBlock _connection = Text("", 15, "#9EAEC1");
+    private static readonly string[] MainPages = ["home", "library", "settings", "tributes"];
     private readonly List<Button> _tabs = [];
     private readonly List<Button> _tiles = [];
     private readonly List<Button> _actions = [];
@@ -66,7 +67,7 @@ internal sealed partial class ConsoleWindow : Window
         _scene.Children.Add(layout);
         var header = new Grid { ColumnDefinitions = new("*,Auto"), Margin = new(58, 18, 58, 14) };
         var navigation = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
-        foreach (var (label, page) in new[] { ("Games", "home"), ("Library", "library"), ("Settings", "settings") })
+        foreach (var (label, page) in new[] { ("Games", "home"), ("Library", "library"), ("Settings", "settings"), ("Tributes & Credits", "tributes") })
         {
             var button = Button(label, () => OpenPage(page), "top");
             _tabs.Add(button); navigation.Children.Add(button);
@@ -143,7 +144,7 @@ internal sealed partial class ConsoleWindow : Window
         button.Click += (_, _) =>
         {
             using var operation = _audio.Sounds.Operation();
-            if (!button.Classes.Contains("audioPreview"))
+            if (!button.Classes.Contains("audioPreview") && !button.Classes.Contains("readOnly"))
                 _audio.Sounds.Request(label is "Back" or "Cancel" || label.StartsWith("←", StringComparison.Ordinal) ? UiSound.Back : UiSound.Confirm);
             action();
         };
@@ -169,7 +170,7 @@ internal sealed partial class ConsoleWindow : Window
         _games = await Task.Run(() => Game.Scan(_preferences));
         UpscalerProfiles.ScanInBackground(_games); // games added or found: identify their upscaler interface
         _selected = Math.Max(0, _games.FindIndex(g => g.Path == _preferences.LastGame));
-        OpenPage(_page == "settings" ? "settings" : _page);
+        if (_page is "home" or "library" or "settings") OpenPage(_page);
         await UpdateArtwork();
     }
 
@@ -178,11 +179,30 @@ internal sealed partial class ConsoleWindow : Window
         if (_modal is not null) return;
         if (_page != page) _audio.Sounds.Request(UiSound.Open);
         _page = page;
-        for (var i = 0; i < _tabs.Count; i++) _tabs[i].Classes.Set("active", i == (page == "home" ? 0 : page == "library" ? 1 : 2));
+        SetActiveTab(Array.IndexOf(MainPages, page));
+        _odeScroll = null; _tributeBack = null; _tributeActions.Clear();
         if (page == "settings") ShowSettings(null);
         else if (page == "library") ShowLibrary();
+        else if (page == "tributes") ShowTributes();
         else ShowHome();
         UpdateHints();
+    }
+
+    private void SetActiveTab(int index)
+    {
+        for (var i = 0; i < _tabs.Count; i++) _tabs[i].Classes.Set("active", i == index);
+    }
+
+    private bool NavigateTabs(PadAction action, Control? first)
+    {
+        var focused = FocusManager?.GetFocusedElement() as Button;
+        var index = _tabs.IndexOf(focused!);
+        if (index < 0 || action is PadAction.Previous or PadAction.Next or PadAction.Back) return false;
+        if (action is PadAction.Left or PadAction.Right)
+            Focus(_tabs[Math.Clamp(index + (action == PadAction.Right ? 1 : -1), 0, _tabs.Count - 1)]);
+        else if (action == PadAction.Down) Focus(first);
+        else if (action == PadAction.Accept) focused!.RaiseEvent(new RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        return true;
     }
 
     private void ShowHome()
@@ -322,6 +342,13 @@ internal sealed partial class ConsoleWindow : Window
     private void UpdateHints()
     {
         var pad = _pad.Connected;
+        if (_modal is null && _page is "ode" or "tributes")
+        {
+            _hints.Text = _page == "ode"
+                ? (pad ? "↑ ↓  Scroll ode       ← →  Actions       ✕  Select       ○  Back" : "↑ ↓  Scroll ode       ← →  Actions       Enter  Select       Esc  Back")
+                : (pad ? "D-pad  Navigate       ✕  Read tribute       ○  Back" : "Arrows  Navigate       Enter  Read tribute       Esc  Back");
+            return;
+        }
         _hints.Text = _modal is not null
             ? (pad ? "D-pad  Navigate       ✕  Select       ○  Back" : "Arrows  Navigate       Enter  Select       Esc  Back")
             : _page == "settings"
@@ -354,20 +381,14 @@ internal sealed partial class ConsoleWindow : Window
         if (action == PadAction.Library) { OpenPage("library"); return; }
         if (_page == "settings") { NavigateSettings(action); return; }
         var focus = FocusManager?.GetFocusedElement() as Button;
-        var tab = _tabs.IndexOf(focus!);
+        if (_page is "ode" or "tributes") { NavigateTributes(action); return; }
         if (action is PadAction.Previous or PadAction.Next)
         {
-            var index = _page == "home" ? 0 : 1;
-            OpenPage(new[] { "home", "library", "settings" }[Math.Clamp(index + (action == PadAction.Next ? 1 : -1), 0, 2)]); return;
+            var index = Array.IndexOf(MainPages, _page);
+            OpenPage(MainPages[Math.Clamp(index + (action == PadAction.Next ? 1 : -1), 0, MainPages.Length - 1)]); return;
         }
         if (action == PadAction.Back) { OpenPage("home"); return; }
-        if (tab >= 0)
-        {
-            if (action == PadAction.Left || action == PadAction.Right) Focus(_tabs[Math.Clamp(tab + (action == PadAction.Right ? 1 : -1), 0, 2)]);
-            else if (action == PadAction.Down) Focus(_tiles.ElementAtOrDefault(_selected) ?? _actions.FirstOrDefault());
-            else if (action == PadAction.Accept) focus!.RaiseEvent(new RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
-            return;
-        }
+        if (NavigateTabs(action, _tiles.ElementAtOrDefault(_selected) ?? _actions.FirstOrDefault())) return;
         var tile = _tiles.IndexOf(focus!);
         if (tile >= 0)
         {
@@ -412,14 +433,10 @@ internal sealed partial class ConsoleWindow : Window
             _audio.Sounds.Request(UiSound.Launch);
             await _audio.SuspendForGameAsync();
             if (_closing) return;
-            var user = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             var env = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (var (key, value) in command.Environment)
                 if (value is not null) env[key] = value;
-            // Match the existing isolated frontend's runtime environment for the validated selector.
-            env["XDG_CONFIG_HOME"] = System.IO.Path.Combine(user, ".config/kyty-sharp-frontend/xdg");
-            env["XDG_DATA_HOME"] = System.IO.Path.Combine(user, ".local/share/kyty-sharp-frontend");
-            var logDir = System.IO.Path.Combine(Preferences.Root, "logs"); Directory.CreateDirectory(logDir);
+            var logDir = System.IO.Path.Combine(Environment.GetEnvironmentVariable("KYTYPS5_STATE_ROOT") ?? Preferences.Root, "logs"); Directory.CreateDirectory(logDir);
             _logFile = System.IO.Path.Combine(logDir, $"{game.TitleId}-{DateTime.Now:yyyyMMdd-HHmmss}.log");
             _logLines.Clear();
 

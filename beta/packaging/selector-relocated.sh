@@ -8,6 +8,10 @@ bundle_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 beta_data="${KYTYPS5_DATA_ROOT:?}"
 
 mode="${KYTY_NATIVE_GPU_PM4_MODE:-upstream}"
+runtime_backend="${KYTYPS5_RUNTIME_BACKEND:-dmoraza}"
+runtime_preset="${KYTYPS5_RUNTIME_PRESET:-dmoraza}"
+runtime_overrides="${KYTYPS5_RUNTIME_OVERRIDES:-}"
+
 dry_run="${KYTY_EMULATOR_SELECTOR_DRY_RUN:-0}"
 # Presentation-only choice from the SharpEmu frontend. Never applied to the
 # native renderer itself; only the host Vulkan presentation layer.
@@ -121,6 +125,8 @@ if [[ "$fg_mode" != off ]]; then
     if [[ -z "$mako_config" || ! -f "$mako_layer/VkLayer_MAKO_render.json" ]]; then
         echo '[Kyty launcher] Lossless Scaling frame generation is off: Lossless.dll was not found. Install Lossless Scaling from Steam, or run AppRun --setup-lossless /path/to/Lossless.dll.' >&2
         fg_mode=off
+        up_fg=off
+        export KYTY_FRAMEGEN=off
     else
         unset DISABLE_MAKO
         export ENABLE_MAKO=1 MAKO_CONFIG="$mako_config"
@@ -431,7 +437,7 @@ if [[ "$up_state" == "available" ]]; then
     if [[ -n "$up_output" ]]; then export KYTY_UPSCALE_OUTPUT="$up_output"; fi
     # Native frame generation, unless Lossless Scaling FG was chosen for this launch (one frame generator only).
     if [[ "$fg_mode" == off && ( "$up_fg" == off || ( -n "$up_fg" && "$up_fg_state" == available ) ) ]]; then export KYTY_FRAMEGEN="$up_fg"; fi
-    auto_logs="$beta_data/logs"
+    auto_logs="${KYTYPS5_STATE_ROOT:-$beta_data}/logs"
     mkdir -p "$auto_logs"
     if [[ "${KYTYPS5_DIAGNOSTICS:-0}" == 1 ]]; then export KYTY_NATIVE_UPSCALER_LOG="$auto_logs/frontend-$(date +%Y%m%d-%H%M%S).jsonl"; fi
 # Without a profile (scanner unavailable or failed): the previous rule, Ghost of Yotei and its validated build.
@@ -443,8 +449,8 @@ elif [[ -z "$up_profile" && "$up_build" == "1" && "$mode" == "upstream" && "$con
     if [[ -n "$up_output" ]]; then export KYTY_UPSCALE_OUTPUT="$up_output"; fi
     # Native frame generation, unless Lossless Scaling FG was chosen for this launch (one frame generator only).
     if [[ -n "$up_fg" && "$fg_mode" == off ]]; then export KYTY_FRAMEGEN="$up_fg"; fi
-    mkdir -p "$beta_data/logs"
-    export KYTY_NATIVE_UPSCALER_LOG="$beta_data/logs/frontend-$(date +%Y%m%d-%H%M%S).jsonl"
+    mkdir -p "${KYTYPS5_STATE_ROOT:-$beta_data}/logs"
+    export KYTY_NATIVE_UPSCALER_LOG="${KYTYPS5_STATE_ROOT:-$beta_data}/logs/frontend-$(date +%Y%m%d-%H%M%S).jsonl"
 fi
 
 # Some TAA titles expose their render size through startup constants rather than a live DRS controller. Apply
@@ -473,41 +479,28 @@ elif [[ "$mode" == upstream ]]; then
     unset KYTY_DEMONS_SCREAM_ASSERT_RECOVERY
 fi
 
-export KYTY_HLX_HOME="$beta_data/upscalers" KYTY_HLX_PROTON="$bundle_root/proton/files"
-hlx_fsr4_dll="$beta_data/upscalers/dlls/hlx/amd_fidelityfx_upscaler_dx12.dll"
-hlx_dlss_dll="$beta_data/upscalers/dlls/hlx-dlss/helixsr.dll"
-# Build the optional DLSS network only when selected, missing, and a real launch.
-# No background setup alongside gameplay; the progress screen exits before the game.
-if [[ "${KYTY_UPSCALER:-game}" == hlx_dlss_e && ! -f "$hlx_dlss_dll" ]]; then
-    if [[ "$dry_run" != 1 && "${KYTYPS5_SAFE_LAUNCH:-0}" != 1 && "${KYTYPS5_HLX_DLSS_AUTO:-1}" != 0 &&
-          -x "$bundle_root/setup-helix-dlss.sh" && -f "$bundle_root/upscalers/HelixSR-3.4.1.zip" ]]; then
-        mkdir -p "$beta_data/upscalers"
-        status_file="$(mktemp "$beta_data/upscalers/.dlss-status.XXXXXXXX")"
-        printf 'title=Setting up HLX DLSS (one time)\nstate=running\npercent=-1\ntext=Starting...\nnote=The game starts when setup finishes.\n' > "$status_file"
-        "$upstream" --progress-screen "$status_file" >&2 &
-        setup_screen=$!
-        setup_rc=0
-        "$bundle_root/setup-helix-dlss.sh" --auto --status "$status_file" || setup_rc=$?
-        if (( setup_rc != 0 )); then
-            printf 'title=HLX DLSS setup\nstate=failed\npercent=-1\ntext=Setup failed. See log.\nnote=Starting game with FSR 4.\n' > "$status_file.tmp"
-            mv -f "$status_file.tmp" "$status_file"
-        fi
-        (sleep 8; kill "$setup_screen" 2>/dev/null || true) &
-        setup_guard=$!
-        wait "$setup_screen" 2>/dev/null || true
-        kill "$setup_guard" 2>/dev/null || true
-        rm -f "$status_file" "$status_file.tmp"
-    fi
-    if [[ ! -f "$hlx_dlss_dll" ]]; then
-        echo '[Kyty launcher] DLSS network is not ready; using bundled HLX FSR 4. Automatic setup will retry on the next launch.' >&2
-        export KYTY_UPSCALER=hlx_fsr4
+export KYTY_HLX_HOME="$beta_data/upscalers"
+export KYTY_HLX_PROTON="${KYTY_HLX_PROTON:-$KYTY_HLX_HOME/proton}"
+requested_upscaler="${KYTY_UPSCALER:-game}"
+hlx_fsr4_dll="$KYTY_HLX_HOME/dlls/hlx/amd_fidelityfx_upscaler_dx12.dll"
+hlx_fsr4_vk="$KYTY_HLX_HOME/dlls/hlx/amd_fidelityfx_upscaler_vk.dll"
+hlx_dlss_dll="$KYTY_HLX_HOME/dlls/hlx-dlss/helixsr.dll"
+hlx_unavailable=
+if [[ "$requested_upscaler" == hlx_* || "$requested_upscaler" == auto ]]; then
+    if [[ ! -x "$KYTY_HLX_PROTON/bin/wine" || ! -f "$KYTY_HLX_HOME/helper/hlx_server.exe.so" ]]; then
+        hlx_unavailable='install the optional Proton 11 runtime and HLX helper'
+    elif [[ "$requested_upscaler" == hlx_dlss_e && ! -f "$hlx_dlss_dll" ]]; then
+        hlx_unavailable='run --setup-helix-dlss explicitly to prepare the DLSS network'
+    elif [[ ! -f "$hlx_fsr4_dll" || ! -f "$hlx_fsr4_vk" ]]; then
+        hlx_unavailable='import the HelixSR 3.4.1 runtime with --import-upscalers'
     fi
 fi
-if [[ "${KYTY_UPSCALER:-game}" == hlx_* || "${KYTY_UPSCALER:-game}" == auto ]] && [[ ! -f "$hlx_fsr4_dll" ]]; then
-    echo "[Kyty launcher] HLX FSR 4 is missing from $beta_data/upscalers/dlls; using the game's own upscaler for this launch." >&2
+if [[ -n "$hlx_unavailable" ]]; then
+    echo "[Kyty launcher] Reconstruction requested: $requested_upscaler. Effective: game-native. To enable HLX, $hlx_unavailable." >&2
     export KYTY_UPSCALER=game
+    unset KYTY_RENDER_PRESET_PATCH
     if [[ -n "$gta_profile" ]]; then
-        unset KYTY_RENDER_PRESET_PATCH KYTY_FRAMEGEN_WORKING_HEIGHT
+        unset KYTY_FRAMEGEN_WORKING_HEIGHT
         export KYTY_FRAMEGEN=off
     fi
 fi
@@ -519,7 +512,9 @@ for arg in "$@"; do
     prev="$arg"
 done
 if [[ -n "$archive_game" ]]; then
-    archive_codec="$(python3 -I "$bundle_root/prepare-runtime.py" --archive-codec "$archive_game")" || archive_codec=
+    if ! archive_codec="$(python3 -I "$bundle_root/prepare-runtime.py" --archive-codec "$archive_game")"; then
+        exit 65
+    fi
 fi
 if [[ "$archive_codec" == kyl4 && "$selected" != "$upstream" && "$selected" != "$gta_binary" ]]; then
     echo '[Kyty launcher] KYL4 requires the consolidated backend; legacy title-specific routes have not been tested with KYL4.' >&2
@@ -533,6 +528,21 @@ if [[ "${KYTYPS5_SAFE_LAUNCH:-0}" == 1 ]]; then
     selected="$bundle_root/emulator/kyty_emulator_archive_compat"
     export KYTY_UPSCALER=game KYTY_FRAMEGEN=off
     unset KYTY_RENDER_PRESET_PATCH KYTY_UPSCALER_PROFILE
+fi
+# Reference implementations have isolated writable data.
+if [[ "$runtime_backend" != dmoraza ]]; then
+    case "$runtime_backend" in mastag|superkeka-dev|superkeka-main) ;; *) echo "Invalid runtime backend" >&2; exit 78;; esac
+    if [[ "$archive_codec" == kyl4 ]]; then
+        echo '[Kyty launcher] Reference engines do not support KYL4. Select the consolidated backend or use a compatible ZAR.' >&2; exit 78
+    fi
+    if [[ "${KYTYPS5_SAFE_LAUNCH:-0}" == 1 ]]; then
+        echo '[Kyty launcher] Safe launch requires the consolidated backend.' >&2; exit 78
+    fi
+    selected="$bundle_root/emulator/kyty_emulator_${runtime_backend}_reference"
+    [[ -x "$selected" ]] || { echo '[Kyty launcher] Reference engine unavailable.' >&2; exit 78; }
+    unset KYTY_GRAPHICS_SETTINGS KYTY_GRAPHICS_SMOKE_TEST KYTY_MENU_SETTINGS KYTY_UPSCALER_PROFILE KYTY_RENDER_PRESET_PATCH
+    export KYTY_UPSCALER=game KYTY_FRAMEGEN=off
+    mode=upstream
 fi
 # Keep the legacy backends launchable when a profile enables the newer ray-tracing option.
 # An activity is an explicit launch request, so report when the chosen backend cannot open it.
@@ -579,7 +589,7 @@ if [[ "$launch_game" == 1 && "${KYTYPS5_HDR_MODE:-auto}" != 0 ]]; then
         auto_hdr=1
     elif [[ -n "${DISPLAY:-}" ]] &&
          [[ "$session_hdr" == on || ! -e "${XDG_CONFIG_HOME:-$HOME/.config}/KytyPS5-Native/sdr" ]] &&
-         [[ "$(DISPLAY="${KYTYPS5_ROOT_DISPLAY:-:0}" xprop -root GAMESCOPE_DISPLAY_HDR_ENABLED 2>/dev/null | awk '{print $NF}')" == 1 ]]; then
+         [[ "$(DISPLAY="${KYTYPS5_ROOT_DISPLAY:-$DISPLAY}" xprop -root GAMESCOPE_DISPLAY_HDR_ENABLED 2>/dev/null | awk '{print $NF}')" == 1 ]]; then
         socket=${GAMESCOPE_WAYLAND_DISPLAY:-}
         session_env="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/gamescope-environment"
         if [[ -z "$socket" && -r "$session_env" ]]; then
@@ -616,6 +626,34 @@ case "${selected##*/}" in
         printf '[Kyty launcher] Unmap batching=%s; A/B tracing=%s\n' "$unmap_requested" "$ab_trace" >&2
         ;;
 esac
+# Apply validated implementation-specific settings after legacy preset resolution.
+if [[ "$runtime_backend" != dmoraza || "$runtime_preset" != dmoraza || ( -n "$runtime_overrides" && "$runtime_overrides" != '{}' ) ]]; then
+    if [[ "${KYTYPS5_SAFE_LAUNCH:-0}" == 1 ]]; then
+        echo '[Kyty launcher] Safe launch ignores implementation tuning.' >&2
+    else
+        if [[ "$runtime_backend" != dmoraza ]]; then
+            while IFS='=' read -r name ignored; do
+                [[ "$name" == KYTY_* ]] && unset "$name" || true
+            done < <(env)
+        fi
+        export KYTYPS5_RUNTIME_OVERRIDES="${runtime_overrides:-}"
+        [[ -n "$KYTYPS5_RUNTIME_OVERRIDES" ]] || export KYTYPS5_RUNTIME_OVERRIDES='{}'
+        tested_runtime=
+        if [[ "$selected" == "$gta_binary" && -n "$gta_profile" ]]; then tested_runtime=tested-gta; fi
+        resolved="$(python3 -I "$bundle_root/runtime-implementation.py" "$runtime_backend" "$runtime_preset" "$content_title" "${selected##*/}" "$tested_runtime")" || exit $?
+        while IFS= read -r setting; do
+            [[ -z "$setting" ]] || export "$setting"
+        done <<< "$resolved"
+        printf '[runtime tuning] Backend: %s; performance profile: %s\n' "$runtime_backend" "$runtime_preset" >&2
+    fi
+fi
+# Report the delivered settings for launcher diagnostics. Driver activation is logged by the core.
+while IFS= read -r name; do
+    case "$name" in
+        KYTY_AMM_*|KYTY_APR_*|KYTY_NATIVE_GPU_VA*|KYTY_NATIVE_GPU_PRESPLIT_EXACT|KYTY_NATIVE_GPU_STREAM_VM_RENEW|KYTY_NATIVE_GPU_VM_*|KYTY_FRAMEGEN_*|KYTYPS5_NO_SWAP)
+            printf '[runtime effective] %s=%s\n' "$name" "${!name}" >&2 ;;
+    esac
+done < <(compgen -e)
 if [[ "$dry_run" == "1" ]]; then
     printf 'Profile: %s\nExecutable: %s\nLossless Scaling frame generation: %s\nNative frame generation: %s\n' "$mode" "$selected" "$fg_mode" "${KYTY_FRAMEGEN:-off}"
     printf 'Upscaler profile: %s (upscaler %s, frame generation %s)\n' "${up_profile:-none}" "${up_state:-n/a}" "${up_fg_state:-n/a}"
@@ -641,7 +679,7 @@ fi
 # The emulator built from Superkeka's 2026-11-13 main (native and the upscaler family) no longer has
 # --shader-optimization-type, which the launcher still sends; it would refuse to start. The older backends keep it.
 case "$(basename -- "$selected")" in
-    kyty_emulator_native|kyty_emulator_native_upscaler|kyty_emulator_auto_upscaler|kyty_emulator_astro|kyty_emulator_launcher_taa_fg|kyty_emulator_upscaling|kyty_emulator_gta_vi|kyty_emulator_archive_compat)
+    kyty_emulator_native|kyty_emulator_native_upscaler|kyty_emulator_auto_upscaler|kyty_emulator_astro|kyty_emulator_launcher_taa_fg|kyty_emulator_upscaling|kyty_emulator_gta_vi|kyty_emulator_archive_compat|kyty_emulator_*_reference)
         args=()
         while (($#)); do
             case "$1" in

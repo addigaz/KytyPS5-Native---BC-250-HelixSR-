@@ -23,26 +23,16 @@ internal static class GameRuntimeTuning
 
     public static IReadOnlyList<Option> Corrections { get; } =
     [
-        Toggle(Master, "MastaG’s corrections", "Turn all four corrections on or off together. Your individual settings are kept, and FSR 3.1 frame generation stays available."),
+        Toggle(Master, "Frame generation correction master", "Turn all four corrections on or off together. Your individual settings are kept, and FSR 3.1 frame generation stays available."),
         Toggle(Edge, "Screen-edge correction", "Reduces artifacts at the edges of generated frames."),
         Toggle(Local, "Local shadow and vehicle correction", "Reduces ghosting around moving shadows and vehicles."),
         Toggle(Occluder, "Character and occluder correction", "Reduces ghosting along character silhouettes and other foreground objects."),
         Toggle(Steady, "Temporal shadow stabilization", "Reduces shadow flicker between generated frames."),
     ];
 
-    public static IReadOnlyList<Option> Streaming { get; } =
-    [
-        new(Lookahead, "APR lookahead",
-            "Disabled (0) skips lookahead. Same-submission (1) starts reads within the current submission. Cross-submission (2) also looks into queued submissions. Experimental (3) can also look past waits that are already satisfied.",
-            "2", ["0", "1", "2", "3"], ["Disabled (0)", "Same-submission (1)", "Cross-submission (2)", "Experimental (3)"]),
-        new(Advice, "File access advice",
-            "Normal uses standard OS caching. Random reduces read-ahead for scattered reads. Sequential increases read-ahead for files read in order. Applies to buffered I/O.",
-            "random", ["normal", "random", "sequential"], ["Normal", "Random", "Sequential"]),
-    ];
+    private static readonly Dictionary<string, Option> Options = Corrections.ToDictionary(o => o.Id, StringComparer.Ordinal);
 
-    private static readonly Dictionary<string, Option> Options = Corrections.Concat(Streaming).ToDictionary(o => o.Id, StringComparer.Ordinal);
-
-    public static bool IsSetting(string key) => key == Strength || Options.ContainsKey(key);
+    public static bool IsSetting(string key) => key is Strength or Lookahead or Advice || Options.ContainsKey(key);
 
     public static bool SupportsVersion(string? titleId, string? version) => titleId == TitleId && version == Version;
 
@@ -78,10 +68,17 @@ internal static class GameRuntimeTuning
 
     public static string FormatStrength(double value) => value.ToString("0.0", CultureInfo.InvariantCulture);
 
+    public static void RestoreCorrections(Dictionary<string, string> values)
+    {
+        foreach (var option in Corrections) values.Remove(option.Id);
+        values.Remove(Strength);
+    }
+
     public static void RestoreDefaults(Dictionary<string, string> values)
     {
-        foreach (var key in Options.Keys) values.Remove(key);
-        values.Remove(Strength);
+        RestoreCorrections(values);
+        values.Remove(Lookahead);
+        values.Remove(Advice);
     }
 
     public static void Apply(IReadOnlyDictionary<string, string> values, Dictionary<string, string?> environment)
@@ -92,7 +89,7 @@ internal static class GameRuntimeTuning
         environment["KYTY_FRAMEGEN_LOCAL"] = (enabled && Get(Local) == "1" ? FormatStrength(LocalStrength(values)) : "0") + ",0.10,0.30";
         environment["KYTY_FRAMEGEN_PG"] = enabled ? Get(Occluder) : "0";
         environment["KYTY_FRAMEGEN_STEADY"] = enabled ? Get(Steady) : "0";
-        environment["KYTY_APR_LOOKAHEAD"] = Get(Lookahead);
-        environment["KYTY_APR_FADVISE"] = Get(Advice);
+        environment["KYTY_APR_LOOKAHEAD"] = values.GetValueOrDefault(Lookahead);
+        environment["KYTY_APR_FADVISE"] = values.GetValueOrDefault(Advice);
     }
 }

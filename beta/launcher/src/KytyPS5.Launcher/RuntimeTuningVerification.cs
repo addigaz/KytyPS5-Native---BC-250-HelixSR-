@@ -83,7 +83,8 @@ internal static class RuntimeTuningVerification
         var launcher = Path.Combine(staged, "selector-relocated.sh");
         Directory.CreateDirectory(Path.Combine(staged, "emulator"));
         File.Copy(Path.Combine(bundle, "selector-relocated.sh"), launcher);
-        File.Copy(Path.Combine(bundle, "prepare-runtime.py"), Path.Combine(staged, "prepare-runtime.py"));
+        foreach (var file in new[] { "prepare-runtime.py", "runtime-implementation.py", "runtime-settings.json" })
+            File.Copy(Path.Combine(bundle, file), Path.Combine(staged, file));
         foreach (var name in new[] { "kyty_emulator_auto_upscaler", "kyty_emulator_gta_vi" })
         {
             var stub = Path.Combine(staged, "emulator", name);
@@ -102,6 +103,16 @@ internal static class RuntimeTuningVerification
         var dlls = Path.Combine(data, "upscalers", "dlls", "hlx");
         Directory.CreateDirectory(dlls);
         File.WriteAllText(Path.Combine(dlls, "amd_fidelityfx_upscaler_dx12.dll"), "");
+        File.WriteAllText(Path.Combine(dlls, "amd_fidelityfx_upscaler_vk.dll"), "");
+        var helper = Path.Combine(data, "upscalers", "helper");
+        Directory.CreateDirectory(helper);
+        File.WriteAllText(Path.Combine(helper, "hlx_server.exe.so"), "");
+        var proton = Path.Combine(data, "upscalers", "proton", "bin");
+        Directory.CreateDirectory(proton);
+        var wine = Path.Combine(proton, "wine");
+        File.WriteAllText(wine, "#!/bin/sh\nexit 0\n");
+        File.SetUnixFileMode(wine, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+
 
         IReadOnlyDictionary<string, string?> DryRun(KytyBridge.Command command, bool fallback = false)
         {
@@ -165,6 +176,45 @@ internal static class RuntimeTuningVerification
                       launch["KYTY_GTA_TAA_MASK"] == "1" && launch["KYTY_HLX_EARLY_GUIDES"] == "1" && launch["KYTY_HLX_DESPECKLE"] == "1",
                     $"The {preset} profile retains {height}p FG buffers, 32-phase jitter, early guides, the history mask and despeckle");
         }
+        Update(values =>
+        {
+            values.Remove(GameRuntimeTuning.Lookahead);
+            values.Remove(GameRuntimeTuning.Advice);
+            values[ImplementationSettings.Preset] = "mastag";
+        });
+        var mastag = DryRun(Build(game));
+        check(mastag["KYTY_AMM_POOL_POLICY"] == "mastag" && mastag["KYTY_AMM_RENDERER_BATCH"] == "1" &&
+              mastag["KYTY_NATIVE_GPU_STREAM_VM_RENEW"] == "1" && mastag["KYTY_APR_LOOKAHEAD"] == "3" &&
+              mastag["KYTY_APR_FADVISE"] == "normal" && mastag["KYTY_UPSCALER"] == "hlx_fsr4" &&
+              mastag["KYTY_FRAMEGEN"] == "fsr3" && !mastag.ContainsKey("KYTY_NATIVE_GPU_VM_COMPLETION"),
+            "MastaG uses the integrated allocation, batching, renewal and measured APR on the Helix-capable core");
+        Update(values =>
+        {
+            values[GameRuntimeTuning.Lookahead] = "0";
+            values[GameRuntimeTuning.Advice] = "sequential";
+            values[GameRuntimeTuning.Master] = "0";
+            values["tuning:KYTY_AMM_RENDERER_BATCH"] = "0";
+        });
+        check(Matches(DryRun(Build(game)), "0", "0,0.10,0.30", "0", "0", "0", "sequential") &&
+              DryRun(Build(game))["KYTY_AMM_RENDERER_BATCH"] == "0",
+            "Explicit individual choices override MastaG’s preset across all launch layers");
+        foreach (var preset in new[] { "superkeka-main", "superkeka-dev" })
+        {
+            Update(values => values[ImplementationSettings.Preset] = preset);
+            var superkeka = DryRun(Build(game));
+            check(superkeka["KYTY_AMM_POOL_POLICY"] == preset && superkeka["KYTY_UPSCALER"] == "hlx_fsr4" &&
+                  superkeka["KYTY_FRAMEGEN"] == "fsr3" && superkeka.ContainsKey("KYTY_GRAPHICS_SETTINGS"),
+                $"{ImplementationSettings.ProfileName(preset)} selects its own allocation strategy and retains Helix, frame generation and game graphics");
+        }
+        Update(values =>
+        {
+            ImplementationSettings.ClearOverrides(values);
+            values[ImplementationSettings.Preset] = "compatibility";
+        });
+        var conservative = DryRun(Build(game));
+        check(conservative["KYTY_APR_LOOKAHEAD"] == "0" && conservative["KYTY_NATIVE_GPU_VA2"] == "0" &&
+              conservative["KYTY_AMM_UNBIND_BATCH"] == "0",
+            "Compatibility uses conservative APR, VA and owner unbind settings");
         File.WriteAllText(scan, File.ReadAllText(scan).Replace("0b98a61293", "0b98a61294", StringComparison.Ordinal));
         check(!GameRuntimeTuning.SupportsExecutable(game, scan, staged) &&
               !Keys.Any(DryRun(enabled).ContainsKey),

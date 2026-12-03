@@ -20,9 +20,9 @@ internal sealed partial class ConsoleWindow
             AddRuntimeTuning(host, game);
     });
 
-    private void AddRuntimeTuning(StackPanel host, Game game)
+    private void AddRuntimeTuning(StackPanel host, Game? game)
     {
-        if (!GameRuntimeTuning.SupportsExecutable(game, UpscalerProfiles.Get(game.Path)?.Profile,
+        if (game is not null && !GameRuntimeTuning.SupportsExecutable(game, UpscalerProfiles.Get(game.Path)?.Profile,
                 Environment.GetEnvironmentVariable("KYTYPS5_BUNDLE_ROOT")))
             return;
 
@@ -47,7 +47,7 @@ internal sealed partial class ConsoleWindow
         {
             try
             {
-                KytyBridge.UpdateProfile(game.TitleId, game.Path, update, clearMenuPreferences: false);
+                KytyBridge.UpdateProfile(game?.TitleId, game?.Path, update, clearMenuPreferences: false);
                 update(_values);
                 _saveStatus.Text = "✓  Saved  /  Game restart required";
                 return true;
@@ -138,7 +138,9 @@ internal sealed partial class ConsoleWindow
             };
         }
 
-        host.Children.Add(Note("These settings apply with the tested GTA VI backend. Restart the game to apply changes."));
+        host.Children.Add(Note(game is null
+            ? "Global correction defaults for verified GTA VI executables. A game profile can override these choices."
+            : "These settings apply with the tested GTA VI backend. Restart the game to apply changes."));
         AddSection("Frame generation corrections", "Tune the corrections used with Helix and native FSR 3.1 frame generation.", panel =>
         {
             foreach (var option in GameRuntimeTuning.Corrections)
@@ -147,15 +149,11 @@ internal sealed partial class ConsoleWindow
                 if (option.Id == GameRuntimeTuning.Local) AddStrength(panel);
             }
         });
-        AddSection("Advanced APR texture streaming", "Tune the game's texture reads and file caching.", panel =>
-        {
-            foreach (var option in GameRuntimeTuning.Streaming) AddOption(panel, option);
-        });
-
-        var reset = TuningRow("Restore Defaults", "Restore", "Restore this game's frame generation correction and APR streaming defaults.");
+        var reset = TuningRow("Restore Defaults", "Restore", "Restore this game’s frame generation correction defaults.");
         reset.Click += (_, _) =>
         {
-            if (!Save(GameRuntimeTuning.RestoreDefaults)) return;
+            if (!Save(GameRuntimeTuning.RestoreCorrections)) return;
+            _values = KytyBridge.Load(game?.TitleId, game?.Path);
             foreach (var update in refresh) update();
             _saveStatus.Text = "✓  Defaults restored  /  Game restart required";
         };

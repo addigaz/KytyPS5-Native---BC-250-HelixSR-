@@ -49,8 +49,8 @@ def initialize():
     profiles.mkdir(parents=True, exist_ok=True)
     # Exclusive creation preserves user changes and avoids two launchers racing first run.
     # Global defaults: the tested route. Per-title defaults ship in title-defaults/ (the launcher merges them).
-    defaults = {'KYTY_NATIVE_GPU_PM4_MODE': 'upstream', 'fg_mode': 'off', 'framegen': 'auto', 'upscaler': 'auto',
-                'upscale_preset': 'quality', 'resolution': '3840x2160', 'fullscreen': '1'}
+    defaults = {'KYTY_NATIVE_GPU_PM4_MODE': 'upstream', 'fg_mode': 'off', 'framegen': 'off', 'upscaler': 'game',
+                'upscale_preset': 'quality', 'resolution': '1920x1080', 'fullscreen': '1'}
     legacy = {'KYTY_NATIVE_GPU_PM4_MODE': 'upstream', 'fg_mode': 'off', 'framegen': 'off', 'upscaler': 'game'}
     target = profiles / 'global.json'
     try:
@@ -62,14 +62,20 @@ def initialize():
             if json.loads(target.read_text()) == legacy:
                 target.write_text(json.dumps(defaults, indent=2))
         except (OSError, ValueError): pass
-    for name in ('logs', 'upscalers/logs/ngx', 'upscalers/cache/hlx-game/vkd3d', 'upscalers/cache/hlx-game/mesa', 'astro'):
+    state = Path(os.environ.get('KYTYPS5_STATE_ROOT', data))
+    (state / 'logs').mkdir(parents=True, exist_ok=True)
+    for name in ('upscalers/logs/ngx', 'upscalers/cache/hlx-game/vkd3d', 'upscalers/cache/hlx-game/mesa', 'astro'):
         (data / name).mkdir(parents=True, exist_ok=True)
     helper = data / 'upscalers/helper'
     sync_bundled_directory(bundle / 'upscalers/helper', helper)
-    try: install_hlx_fsr4()
-    except (OSError, zipfile.BadZipFile, KeyError) as error:
-        # Never block a game over this: the selector falls back to the game's own upscaler.
-        print(f'KytyPS5: could not prepare HLX FSR 4 ({error}); games use their own upscaler until it is fixed.', file=sys.stderr)
+    proton = Path(os.environ.get('KYTY_HLX_PROTON') or data / 'upscalers/proton')
+    if (proton / 'bin/wine').is_file():
+        for name, engine in (('d3d12.dll', 'vkd3d-proton'), ('d3d12core.dll', 'vkd3d-proton'), ('dxgi.dll', 'dxvk')):
+            source = proton / 'lib/wine' / engine / 'x86_64-windows' / name
+            target = helper / name
+            if source.is_file() and not target.exists():
+                try: target.symlink_to(source.resolve())
+                except FileExistsError: pass
 
 
 HELIX_RELEASE = 'HelixSR-3.4.1'
@@ -80,37 +86,27 @@ HELIX_MEMBERS = {'HLX-FSR4/amd_fidelityfx_upscaler_dx12.dll': 'dlls/hlx/amd_fide
                  'THIRD_PARTY_NOTICES.md': 'HelixSR-THIRD_PARTY_NOTICES.md'}
 
 
-def install_hlx_fsr4():
-    """Install the ready-to-use FSR 4 DLL from the complete bundled HelixSR release."""
-    archive = bundle / 'upscalers' / (HELIX_RELEASE + '.zip')
-    if not archive.is_file(): return
-    up = data / 'upscalers'
-    stamp = up / 'dlls/hlx/.from-bundled-release'
-    tag = HELIX_RELEASE
-    dll = up / 'dlls/hlx/amd_fidelityfx_upscaler_dx12.dll'
-    vk_dll = up / 'dlls/hlx/amd_fidelityfx_upscaler_vk.dll'
-    with (up / '.install-hlx.lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if dll.is_file() and not stamp.is_file():
-            if not vk_dll.is_file():
-                with zipfile.ZipFile(archive) as z, tempfile.TemporaryDirectory(dir=up) as tmp:
-                    staged = Path(tmp) / vk_dll.name
-                    with z.open(f'{HELIX_RELEASE}/helixsr-scaler/OptiScaler/custom/HLX FSR 4/ffx_vk/amd_fidelityfx_upscaler_vk.dll') as src, staged.open('wb') as out:
+def import_hlx_fsr4(archive):
+    """Import only the selected FSR runtime and notices from the supplied release."""
+    expected = '31ab3fcee0aa385712c123c6717dc579c60aeaeff40f705dbe91753f96ac46da'
+    with archive.open('rb') as source:
+        if hashlib.file_digest(source, 'sha256').hexdigest() != expected:
+            raise ValueError(f'Expected the official {HELIX_RELEASE} ZIP (SHA-256 {expected})')
+        source.seek(0)
+        up = data / 'upscalers'
+        up.mkdir(parents=True, exist_ok=True)
+        with (up / '.install-hlx.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with zipfile.ZipFile(source) as release, tempfile.TemporaryDirectory(dir=up) as tmp:
+                for member, dest in HELIX_MEMBERS.items():
+                    staged = Path(tmp) / Path(dest).name
+                    with release.open(f'{HELIX_RELEASE}/{member}') as src, staged.open('wb') as out:
                         shutil.copyfileobj(src, out)
-                    staged.replace(vk_dll)
-            return  # Keep a user import.
-        if dll.is_file() and vk_dll.is_file() and stamp.read_text().strip() == tag: return
-        with zipfile.ZipFile(archive) as z, tempfile.TemporaryDirectory(dir=up) as tmp:
-            for member, dest in HELIX_MEMBERS.items():
-                staged = Path(tmp) / Path(dest).name
-                with z.open(f'{HELIX_RELEASE}/{member}') as src, staged.open('wb') as out:
-                    shutil.copyfileobj(src, out)
-            stamp.parent.mkdir(parents=True, exist_ok=True)
-            for dest in HELIX_MEMBERS.values():
-                target = up / dest
-                (Path(tmp) / target.name).replace(target)
-            stamp.write_text(tag + '\n')
-
+                for dest in HELIX_MEMBERS.values():
+                    target = up / dest
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    (Path(tmp) / target.name).replace(target)
+        print(f'Imported HLX FSR 4 into {up}')
 
 def gta_profile(scan):
     """Bind the pre-calibrated GTA VI profile to the scanned executable."""
@@ -272,19 +268,28 @@ def astro(game_arg):
 
 def archive_codec(game_arg):
     path = Path(game_arg.split('!/', 1)[0])
+    suffix = path.suffix.lower()
+    if suffix not in ('.zar', '.lz4') or path.is_dir(): return
     try:
-        if path.suffix.lower() != '.zar' or not path.is_file(): return
         with path.open('rb') as f:
-            f.seek(-8, 2)
-            footer = f.read(8)
-        if footer == bytes.fromhex('4b594c34169f52d6'): print('kyl4')
-        elif footer == bytes.fromhex('61bf3a01169f52d6'): print('zstd')
-    except OSError: return
+            length = f.seek(0, 2)
+            if length <= 144: raise ValueError('incomplete ZArchive footer')
+            f.seek(-16, 2)
+            footer = f.read(16)
+        codecs = {bytes.fromhex('4b594c34169f52d6'): 'kyl4', bytes.fromhex('61bf3a01169f52d6'): 'zstd'}
+        codec = codecs.get(footer[8:])
+        if int.from_bytes(footer[:8], 'big') != length or codec is None:
+            raise ValueError('unsupported or damaged ZArchive footer')
+        if suffix == '.lz4' and codec != 'kyl4':
+            raise ValueError('.lz4 requires a KYL4 archive; rename a standard ZArchive to .zar')
+        print(codec)
+    except (OSError, ValueError) as error:
+        raise SystemExit(f'KytyPS5: cannot open archive {path}: {error}')
 
 def title(game_arg):
     path = Path(game_arg.split('!/', 1)[0])
     try:
-        if path.suffix.lower() == '.zar' and path.is_file():
+        if path.suffix.lower() in ('.zar', '.lz4') and path.is_file():
             sys.path.insert(0, str(bundle / 'tools/upscaler-scan'))
             from kyty_upscaler_scan.gamefs import Zar
             archive = Zar(path)
@@ -302,6 +307,9 @@ def title(game_arg):
 if __name__ == '__main__':
     if sys.argv[1:] == ['--init']: initialize()
     elif len(sys.argv) == 3 and sys.argv[1] == '--astro': astro(sys.argv[2])
+    elif len(sys.argv) == 3 and sys.argv[1] == '--import-helix-zip':
+        try: import_hlx_fsr4(Path(sys.argv[2]))
+        except (OSError, ValueError, zipfile.BadZipFile, KeyError) as error: raise SystemExit(str(error))
     elif len(sys.argv) == 3 and sys.argv[1] == '--title': title(sys.argv[2])
     elif len(sys.argv) == 3 and sys.argv[1] == '--archive-codec': archive_codec(sys.argv[2])
     elif len(sys.argv) == 3 and sys.argv[1] == '--gta-profile': gta_profile(sys.argv[2])
