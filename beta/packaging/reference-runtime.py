@@ -27,7 +27,7 @@ with (work / ".initialize.lock").open("a") as lock:
     target = Path("../../runtime/assets")
     if assets.is_symlink() and assets.readlink() != target:
         assets.unlink()
-    if not assets.exists():
+    if not assets.is_symlink() and not assets.exists():
         assets.symlink_to(target, target_is_directory=True)
 # A patch's sidecar may be rewritten by a reference engine: keep that private.
 for i,arg in enumerate(args[:-1]):

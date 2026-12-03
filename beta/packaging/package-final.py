@@ -39,7 +39,11 @@ elif kind=='appimage':
     tool=Path(sys.argv[4]).resolve()
     dest=d/(name+'.AppImage');temp=dest.with_suffix('.AppImage.part')
     env=dict(os.environ,ARCH='x86_64',PATH=str(tool.parent)+':'+os.environ['PATH'])
-    sp.run([str(tool),'--comp','zstd','--mksquashfs-opt','-processors','--mksquashfs-opt','4','-n',str(a),str(temp)],env=env,check=True)
+    command = [str(tool), '--comp', 'zstd', '--mksquashfs-opt', '-processors',
+               '--mksquashfs-opt', '4', '-n']
+    if runtime := os.environ.get('KYTY_APPIMAGE_RUNTIME'):
+        command.extend(['--runtime-file', str(Path(runtime).resolve(strict=True))])
+    sp.run([*command, str(a), str(temp)], env=env, check=True)
     temp.chmod(0o755);temp.replace(dest)
 else:raise SystemExit('unknown kind')
 print(kind,'complete',flush=True)
