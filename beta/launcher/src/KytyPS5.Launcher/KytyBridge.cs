@@ -155,14 +155,15 @@ internal static class KytyBridge
         var layers = new List<string> { ProfileFile(null, null) };
         var titleDefaults = TitleDefaultsFile(titleId);
         if (titleDefaults is not null && gamePath is not null) layers.Add(titleDefaults);
-        if (gamePath is not null) layers.Add(ProfileFile(titleId, gamePath));
+        var gameProfile = gamePath is null ? null : ProfileFile(titleId, gamePath);
+        if (gameProfile is not null) layers.Add(gameProfile);
         foreach (var file in layers.Distinct())
         {
             if (!File.Exists(file)) continue;
             try
             {
                 foreach (var (key, value) in JsonSerializer.Deserialize<Dictionary<string,string>>(File.ReadAllText(file)) ?? [])
-                    result[key] = value;
+                    if (file == gameProfile || !GameRuntimeTuning.IsSetting(key)) result[key] = value;
             }
             catch (Exception error) { Console.Error.WriteLine($"[KytyBridge] Invalid options {file}: {error.Message}"); }
         }
@@ -300,14 +301,22 @@ internal static class KytyBridge
         return File.Exists(file) ? file : null;
     }
 
-    public static void Save(string? titleId, string? gamePath, IReadOnlyDictionary<string, string> values)
+    public static void Save(string? titleId, string? gamePath, IReadOnlyDictionary<string, string> values, bool clearMenuPreferences = true)
     {
         var file = ProfileFile(titleId, gamePath);
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
         var temp = file + ".new";
         File.WriteAllText(temp, JsonSerializer.Serialize(values, new JsonSerializerOptions { WriteIndented = true }));
         File.Move(temp, file, overwrite: true);
-        if (gamePath is not null) File.Delete(file + ".menu.json");
+        if (gamePath is not null && clearMenuPreferences) File.Delete(file + ".menu.json");
+    }
+
+    public static void UpdateProfile(string? titleId, string? gamePath, Action<Dictionary<string, string>> update, bool clearMenuPreferences = true)
+    {
+        var file = ProfileFile(titleId, gamePath);
+        var values = File.Exists(file) ? JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(file)) ?? [] : [];
+        update(values);
+        Save(titleId, gamePath, values, clearMenuPreferences);
     }
 
     internal static XDocument ReadXmlPatch(string path)
@@ -487,21 +496,19 @@ internal static class KytyBridge
 
         var root = GameArchive.MetadataFolder(ebootPath);
         var paramFile = root is null ? "" : Path.Combine(root, "sce_sys", "param.json");
-        // Pixel-shader addresses are tied to the *exact* installed game build.
-        // 1.004's 320x180 HDR-pass PS (0x208a7ca00) moved in 1.007 to
-        // 0x208a8e100. A stale skip silently does nothing, and blindly skipping
-        // that address for another version can corrupt unrelated draws.
         string gameContentVersion = "";
-        if (titleId == "PPSA01341" && File.Exists(paramFile))
+        if ((titleId is "PPSA01341" or GameRuntimeTuning.TitleId) && File.Exists(paramFile))
         {
             try
             {
                 using var param = JsonDocument.Parse(File.ReadAllText(paramFile));
-                if (param.RootElement.TryGetProperty("contentVersion", out var version))
+                if (param.RootElement.TryGetProperty("contentVersion", out var version) && version.ValueKind == JsonValueKind.String)
                     gameContentVersion = version.GetString() ?? "";
             }
-            catch (JsonException) { /* Invalid game metadata: reject the shader skip. */ }
+            catch (JsonException) { /* Invalid metadata cannot supply a supported version. */ }
         }
+        // Pixel-shader addresses are tied to the exact build. Demon's Souls 1.004's
+        // HDR-pass PS (0x208a7ca00) moved in 1.007 to 0x208a8e100.
         if (env.TryGetValue("KYTY_NATIVE_GPU_SKIP_PS", out var skipShader) &&
             !((gameContentVersion == "01.004.000" && skipShader == "0x208a7ca00") ||
               (gameContentVersion == "01.007.000" && skipShader == "0x208a8e100")))
@@ -570,6 +577,10 @@ internal static class KytyBridge
         {
             env["KYTY_FRAMEGEN"] = "off";
         }
+
+        // The selector restores these only after matching the tested GTA VI executable.
+        if (cleanUpstream && GameRuntimeTuning.SupportsVersion(titleId, gameContentVersion))
+            GameRuntimeTuning.Apply(values, env);
 
         var exe = EmulatorPath;
         if (!File.Exists(exe)) throw new FileNotFoundException("BC-250 Kyty emulator executable not found", exe);

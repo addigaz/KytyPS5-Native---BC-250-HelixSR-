@@ -1275,7 +1275,8 @@ MemState ReadMemState(bool gpu) {
 uint32_t FgGuideLimit() {
     static const uint32_t lines = [] {
         const char* v = std::getenv("KYTY_FRAMEGEN_GUIDE_HEIGHT");
-        return v != nullptr && std::strcmp(v, "1080") == 0 ? 1080u : 720u;
+        const unsigned n = v != nullptr ? static_cast<unsigned>(std::atoi(v)) : 720u;
+        return n == 1080 || n == 1296 || n == 1440 ? n : 720u;
     }();
     return lines;
 }
@@ -1290,13 +1291,17 @@ uint32_t FgWorkingHeight() {
 	static const uint32_t h = [] {
 		const char* v = std::getenv("KYTY_FRAMEGEN_WORKING_HEIGHT");
 		const unsigned n = v != nullptr ? static_cast<unsigned>(std::atoi(v)) : 0u;
-		return n == 720 || n == 1080 || n == 1440 ? n : 0u;
+		return n == 720 || n == 1080 || n == 1296 || n == 1440 ? n : 0u;
 	}();
 	return h;
 }
 long FgGpuMiB() {
-	const long hl_mib = Prof().taa_hl_hash == 0 ? 0 : (FgWorkingHeight() == 1080 ? 35 : FgWorkingHeight() == 1440 ? 60 : 135);
-	return kFgGpuMiB + hl_mib + (FgGuideLimit() > 720 ? 128 : 0);
+	const uint32_t wh = FgWorkingHeight();
+	const long hl_mib = Prof().taa_hl_hash == 0 ? 0 : (wh == 1080 ? 35 : wh == 1296 ? 50 : wh == 1440 ? 60 : 135);
+	// Reserve conservatively for guide and interpolation allocations at higher render presets.
+	const uint32_t lines = std::min(FgGuideLimit(), Prof().taa_guide_lines);
+	const long extra = lines <= 720 ? 0 : (128L * lines * lines + 1080L * 1080L - 1) / (1080L * 1080L);
+	return kFgGpuMiB + hl_mib + extra;
 }
 bool GpuRoomFor(const MemState& m, long need_mib) {
 	return m.gpu < 0 || m.gpu_limit <= 0 || m.gpu + need_mib <= m.gpu_limit - 256;

@@ -270,6 +270,7 @@ internal static class Verification
                   !File.Exists(LauncherHandoff.ResultPath(handoffDir)),
                 "Close-on-launch handoff result is consumed once on GUI relaunch");
 
+            RuntimeTuningVerification.Run(root, previousBundle, Check);
             Console.WriteLine($"{passed} checks passed; {KytyBridge.Options.Count} native settings retained."); return 0;
         }
         catch (Exception e) { Console.Error.WriteLine(e); return 1; }

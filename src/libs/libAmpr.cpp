@@ -645,6 +645,7 @@ struct CommandBufferState {
 	struct Command {
 		uint64_t record_offset;
 		CommandData data;
+		bool on_completion = false;
 	};
 	std::vector<Command> commands;
 	bool                 gather_scatter_valid       = false;
@@ -1145,7 +1146,7 @@ static bool AppendKernelEventRecord(uint64_t command_buffer, uint64_t eq, int32_
 	std::memcpy(reinterpret_cast<void*>(state.buffer + record_offset), record.data(),
 	            record.size());
 	state.commands.push_back(
-	    {record_offset, CommandBufferState::KernelEventCommand {eq, id, data}});
+	    {record_offset, CommandBufferState::KernelEventCommand {eq, id, data}, true});
 	return CommitCommandBufferRecord(command_buffer, &state, KERNEL_EVENT_RECORD_SIZE);
 }
 
@@ -1287,7 +1288,7 @@ static int ExecuteAmmMapCommandTimed(const CommandBufferState::AmmMapCommand& co
 }
 
 static bool AppendCommandRecord(uint64_t command_buffer, CommandBufferState::CommandData command,
-                                uint64_t record_size) {
+                                uint64_t record_size, bool on_completion = false) {
 	std::scoped_lock      lock(g_command_buffer_mutex);
 	CommandBufferIterator it;
 	if (!GetOrCreateCommandBufferStateLocked(command_buffer, &it)) {
@@ -1301,7 +1302,7 @@ static bool AppendCommandRecord(uint64_t command_buffer, CommandBufferState::Com
 
 	auto* record_addr    = reinterpret_cast<void*>(state.buffer + state.write_offset);
 	std::memset(record_addr, 0, static_cast<size_t>(record_size));
-	state.commands.push_back({state.write_offset, std::move(command)});
+	state.commands.push_back({state.write_offset, std::move(command), on_completion});
 	return CommitCommandBufferRecord(command_buffer, &state, record_size);
 }
 
@@ -1362,6 +1363,7 @@ struct Submission {
 		int                   result      = OK;
 		uint64_t              bytes_read  = 0;
 	};
+	size_t                 issue = 0; // mode 1: independent issue cursor; cursor retires in order
 	std::vector<ReadState> reads;         // sized to commands on the first read
 	std::vector<size_t>    in_flight;     // indices of the reads not done
 	uint64_t               pending_bytes = 0;
@@ -1653,7 +1655,7 @@ private:
 	// counter/event completions may be passed; address writes, waits, maps and failures
 	// remain barriers. Aggregate pending work is bounded across lookahead submissions.
 	bool IssueReads(Submission& s, std::deque<Piece>& pieces, bool* waiting,
-	                const std::deque<Submission>* q = nullptr, size_t before = 0) {
+	                const std::deque<Submission>* q = nullptr, size_t before = 0, size_t retire = kNone) {
 		while (s.cursor < s.commands.size() && IsRead(s, s.cursor)) {
 			const auto& r = Read(s, s.cursor);
 			if (s.in_flight.size() >= kMaxPendingReads || (s.pending_bytes != 0 && s.pending_bytes + r.size > kMaxPendingBytes)) {
@@ -1673,6 +1675,13 @@ private:
 				return false;
 			};
 			if (overlaps(s)) return false;
+            // Do not write across an earlier unretired completion-address write.
+            if (retire != kNone && r.size != 0) {
+                for (size_t j = retire; j < s.cursor; ++j) {
+                    const auto* w = std::get_if<CommandBufferState::WriteAddressCommand>(&s.commands[j].data);
+                    if (w && r.destination < w->address + 8 && w->address < r.destination + r.size) return false;
+                }
+            }
 			if (q != nullptr) {
 				size_t total_reads = s.in_flight.size();
 				uint64_t total_bytes = s.pending_bytes;
@@ -1726,7 +1735,7 @@ private:
 		return true;
 	}
 
-	// KYTY_APR_LOOKAHEAD: 0 = off; 2 (default) = conservative cross-submission lookahead across up to
+	// KYTY_APR_LOOKAHEAD: 0 = off; 1 = same-buffer reads past completion writes; 2 (default) = conservative cross-submission lookahead across up to
 	// 4 following submissions past counter/event tails; 3 = also look past already-satisfied waits.
 	static int LookaheadMode() {
 		static const int mode = [] {
@@ -1737,12 +1746,14 @@ private:
 					m = 0;
 				} else if (std::strcmp(v, "3") == 0) {
 					m = 3;
-				} else if (std::strcmp(v, "2") == 0 || std::strcmp(v, "1") == 0) {
+				} else if (std::strcmp(v, "1") == 0) {
+                    m = 1;
+                } else if (std::strcmp(v, "2") == 0) {
 					m = 2;
 				}
 			}
 			std::fprintf(stderr, "APR lookahead: mode=%d (%s)\n", m,
-			             m == 0 ? "disabled" : (m == 3 ? "cross-submission + satisfied waits" : "conservative cross-submission"));
+			             m == 0 ? "disabled" : (m == 1 ? "same-submission completion lookahead" : (m == 3 ? "cross-submission + satisfied waits" : "conservative cross-submission")));
 			return m;
 		}();
 		return mode;
@@ -1770,7 +1781,7 @@ private:
 
 	void IssueAhead(std::deque<Submission>& q, std::deque<Piece>& pieces, bool* waiting) {
 		const int mode = LookaheadMode();
-		if (mode <= 0) {
+		if (mode < 2) {
 			return;
 		}
 		for (size_t k = 1; k < q.size() && k <= 4; ++k) {
@@ -1781,6 +1792,26 @@ private:
 		}
 	}
 
+    // MastaG mode 1 adapted to the local bounded APR engine. Never look past waits,
+    // maps, ordinary writes, or overlapping destinations. The independent cursor
+    // issues reads but all completion writes retire in original program order.
+    void IssueWithin(Submission& s, std::deque<Piece>& pieces, bool* waiting) {
+        s.issue = std::max(s.issue, s.cursor);
+        while (s.issue < s.commands.size() && s.error_index == kNone) {
+            if (!IsRead(s, s.issue)) {
+                if (!s.commands[s.issue].on_completion) return;
+                ++s.issue;
+                continue;
+            }
+            const size_t retire = s.cursor;
+            s.cursor = s.issue;
+            const bool ok = IssueReads(s, pieces, waiting, nullptr, 0, retire);
+            s.issue = s.cursor;
+            s.cursor = retire;
+            if (!ok) return;
+        }
+    }
+
 	// Under m_mutex: moves the priority's submissions on as far as they go without a worker; returns the submission
 	// whose command at the cursor (not a read) is ready to run, or nullptr. Sets `waiting` when one waits on a value
 	// (CPU and GPU fence writes do not notify the engine).
@@ -1790,9 +1821,20 @@ private:
 			if (s.busy) {
 				return nullptr;
 			}
-			if (s.error_index == kNone) {
-				IssueReads(s, pieces, waiting);
-			}
+			if (!m_mapper && LookaheadMode() == 1) {
+                if (s.error_index == kNone) IssueWithin(s, pieces, waiting);
+                while (s.cursor < s.issue && s.cursor < s.error_index && IsRead(s, s.cursor) &&
+                       std::find(s.in_flight.begin(), s.in_flight.end(), s.cursor) == s.in_flight.end()) ++s.cursor;
+                if (s.error_index != kNone && s.cursor >= s.error_index) {
+                    if (!s.in_flight.empty()) return nullptr;
+                    Complete(s, s.error, static_cast<uint32_t>(s.commands[s.error_index].record_offset));
+                    q.pop_front();
+                    continue;
+                }
+                if (s.cursor < s.commands.size() && IsRead(s, s.cursor)) return nullptr;
+                // Later reads may still be in flight, but the earlier completion write may retire.
+            } else {
+                if (s.error_index == kNone) IssueReads(s, pieces, waiting);
 			if (!s.in_flight.empty()) {
 				if (!m_mapper && s.error_index == kNone) IssueAhead(q, pieces, waiting);
 				return nullptr; // a barrier, the end or a failure waits for the reads before it
@@ -1800,9 +1842,10 @@ private:
 			if (s.error_index != kNone) {
 				Complete(s, s.error, static_cast<uint32_t>(s.commands[s.error_index].record_offset));
 				q.pop_front();
-				continue;
-			}
-			if (s.cursor == s.commands.size()) {
+                continue;
+            }
+            }
+            if (s.cursor == s.commands.size()) {
 				Complete(s, OK, 0);
 				q.pop_front();
 				continue;
@@ -2859,7 +2902,7 @@ static int KYTY_SYSV_ABI CommandBufferWaitOnCounter(void* command_buffer, uint8_
 }
 
 static int AppendWriteAddressCommand(void* command_buffer, volatile uint64_t* address,
-                                     uint64_t value, uint64_t record_size) {
+                                     uint64_t value, uint64_t record_size, bool on_completion = false) {
 	if (command_buffer == nullptr || address == nullptr ||
 	    (reinterpret_cast<uint64_t>(address) & 7) != 0) {
 		return LibKernel::KERNEL_ERROR_EINVAL;
@@ -2867,7 +2910,7 @@ static int AppendWriteAddressCommand(void* command_buffer, volatile uint64_t* ad
 	return AppendCommandRecord(
 	           reinterpret_cast<uint64_t>(command_buffer),
 	           CommandBufferState::WriteAddressCommand {reinterpret_cast<uint64_t>(address), value},
-	           record_size)
+	           record_size, on_completion)
 	           ? OK
 	           : LibKernel::KERNEL_ERROR_EBUSY;
 }
@@ -2884,7 +2927,7 @@ static int KYTY_SYSV_ABI CommandBufferWriteAddressOnCompletion(void*            
                                                                uint64_t           value) {
 	PRINT_NAME();
 
-	return AppendWriteAddressCommand(command_buffer, address, value, WriteAddressRecordSize(value));
+	return AppendWriteAddressCommand(command_buffer, address, value, WriteAddressRecordSize(value), true);
 }
 
 static int KYTY_SYSV_ABI CommandBufferWriteCounter(void* command_buffer, uint8_t index,
@@ -2923,7 +2966,7 @@ static int KYTY_SYSV_ABI CommandBufferWriteCounterOnCompletion(void* command_buf
 		return LibKernel::KERNEL_ERROR_EPERM;
 	}
 	return AppendCommandRecord(reinterpret_cast<uint64_t>(command_buffer), CommandBufferState::WriteCounterCommand {index, value},
-	                           WriteCounterOnCompletionRecordSize(value))
+	                           WriteCounterOnCompletionRecordSize(value), true)
 	           ? OK
 	           : LibKernel::KERNEL_ERROR_EBUSY;
 }

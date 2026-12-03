@@ -80,7 +80,7 @@ internal sealed partial class ConsoleWindow
     {
         _category = Math.Clamp(index, 0, _groups.Length - 1);
         for (var i = 0; i < _categories.Count; i++) _categories[i].Classes.Set("active", i == _category);
-        _rows.Clear(); _adjust.Clear();
+        _rows.Clear(); _adjust.Clear(); _runtimeTuningHost = null;
         var group = _groups[_category];
         var content = new StackPanel { Spacing = 10, Margin = new(0, 4, 12, 24) };
         content.Children.Add(Text(group.Title, 32, weight: FontWeight.Light));
@@ -113,6 +113,12 @@ internal sealed partial class ConsoleWindow
             }
             else row.Click += (_, _) => EditOption(option.Id, option.Label);
             content.Children.Add(row);
+        }
+        if (group.Id == "Upscaling" && _settingsGame is { } game && GameRuntimeTuning.SupportsVersion(game.TitleId, game.Version))
+        {
+            _runtimeTuningHost = new StackPanel { Spacing = 10 };
+            AddRuntimeTuning(_runtimeTuningHost, game);
+            content.Children.Add(_runtimeTuningHost);
         }
         if (group.Id == "Graphics") AddGameGraphics(content);
         if (group.Id == "Cheats") AddCheats(content);
@@ -162,10 +168,7 @@ internal sealed partial class ConsoleWindow
     {
         try
         {
-            var path = KytyBridge.ProfileFile(_settingsGame?.TitleId, _settingsGame?.Path);
-            var stored = File.Exists(path) ? JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(path)) ?? [] : [];
-            stored[key] = value;
-            KytyBridge.Save(_settingsGame?.TitleId, _settingsGame?.Path, stored);
+            KytyBridge.UpdateProfile(_settingsGame?.TitleId, _settingsGame?.Path, values => values[key] = value);
             _values[key] = value; _saveStatus.Text = "✓  Saved  /  Applies on the next launch";
             return true;
         }

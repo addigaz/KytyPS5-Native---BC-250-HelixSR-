@@ -117,9 +117,11 @@ internal sealed partial class ConsoleWindow : Window
                 Confirm("A game is running", "Stop the game and close KytyPS5?", "Stop & exit", () => { StopGame(); _closing = true; Close(); });
             }
         };
+        UpscalerProfiles.Changed += OnUpscalerProfileChanged;
         Closed += (_, _) =>
         {
             _closing = true;
+            UpscalerProfiles.Changed -= OnUpscalerProfileChanged;
             _inputTimer.Stop(); _audioSaveTimer?.Dispose(); _pad.Dispose(); _audio.Dispose(); _backgroundBitmap?.Dispose();
             foreach (var icon in _icons.Values) icon.Dispose();
             _preferences.Save();

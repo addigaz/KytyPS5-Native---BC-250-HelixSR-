@@ -46,6 +46,63 @@ internal sealed partial class ConsoleWindow
         {
             Check(Environment.GetEnvironmentVariable("KYTYPS5_CONFIG_ROOT") is not null &&
                 Environment.GetEnvironmentVariable("KYTYPS5_PROFILE_ROOT") is not null, "Isolated UI test state");
+            if (Environment.GetEnvironmentVariable("KYTYPS5_RUNTIME_TUNING_UI_CHECK") == "1")
+            {
+                var game = _games.Single(g => GameRuntimeTuning.SupportsVersion(g.TitleId, g.Version));
+                ShowSettings(game, "Upscaling");
+                for (var i = 0; i < 30 && _runtimeTuningHost is { Children.Count: 0 }; i++) await Task.Delay(100);
+                Avalonia.Controls.Button Row(string title) => _rows.Single(row =>
+                    row.Content is Avalonia.Controls.Grid grid &&
+                    (grid.Children[0] is Avalonia.Controls.StackPanel labels ? labels.Children[0] : grid.Children[0]) is
+                        Avalonia.Controls.TextBlock text && text.Text == title);
+                void Click(string title) => Row(title).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+
+                Check(_runtimeTuningHost is { Children.Count: > 0 } && _rows.Count == 7,
+                    "Verified GTA VI exposes two collapsed sections and Restore Defaults");
+                Click("Frame generation corrections");
+                Check(_rows.Count == 13, "Expanded corrections are reachable in the normal controller order");
+                var strengthRow = Row("Local correction strength");
+                await Task.Delay(100);
+                Focus(strengthRow);
+                Navigate(PadAction.Right);
+                var slider = strengthRow.GetVisualDescendants().OfType<Avalonia.Controls.Slider>().Single();
+                Check(slider.Minimum == 0 && slider.Maximum == 1 && slider.TickFrequency == 0.1 && slider.Value == 0.6,
+                    "Controller moves the local strength slider by one 0.1 tick");
+                slider.Value = 0.8;
+                Click("MastaG’s corrections");
+                var stored = KytyBridge.Load(game.TitleId, game.Path);
+                Check(stored[GameRuntimeTuning.Master] == "0" && GameRuntimeTuning.LocalStrength(stored) == 0.8,
+                    "Changing the slider and master saves both choices");
+                var master = Row("MastaG’s corrections");
+                Focus(master);
+                await Capture("frame-generation-master");
+                var viewport = _settingsContent.GetVisualDescendants().OfType<Avalonia.Controls.Presenters.ScrollContentPresenter>().First();
+                var masterTop = master.TranslatePoint(default, viewport)?.Y;
+                Check(masterTop >= -1 && masterTop + master.Bounds.Height <= viewport.Bounds.Height + 1,
+                    "Controller focus brings the master switch into view");
+                Focus(Row("Character and occluder correction"));
+                await Capture("frame-generation-corrections");
+                Click("Frame generation corrections");
+                Click("Advanced APR texture streaming");
+                Click("APR lookahead");
+                Click("File access advice");
+                Check(_values[GameRuntimeTuning.Lookahead] == "3" && _values[GameRuntimeTuning.Advice] == "sequential",
+                    "APR rows select the experimental mode and sequential advice");
+                Focus(Row("Restore Defaults"));
+                await Capture("apr-texture-streaming");
+                Click("Restore Defaults");
+                Check(!KytyBridge.Load(game.TitleId, game.Path).Keys.Any(GameRuntimeTuning.IsSetting) &&
+                      _saveStatus.Text!.Contains("Game restart required", StringComparison.Ordinal),
+                    "Restore Defaults clears only tuning choices and shows restart feedback");
+                Click("Frame generation corrections");
+                Check(slider.Value == 0.5 && ((Avalonia.Controls.TextBlock)Row("MastaG’s corrections").Tag!).Text!.StartsWith("On", StringComparison.Ordinal),
+                    "Restore Defaults refreshes the slider and the master switch");
+                ShowSettings(game with { Version = "01.000.000" }, "Upscaling");
+                Check(_runtimeTuningHost is null && _rows.Count == 4, "An unsupported game version hides the tuning controls");
+                File.WriteAllText(System.IO.Path.Combine(directory, "result.json"),
+                    JsonSerializer.Serialize(new { passed = checks.Count, checks }, new JsonSerializerOptions { WriteIndented = true }));
+                return;
+            }
             if (Environment.GetEnvironmentVariable("KYTYPS5_INPUT_UI_CHECK") == "1")
             {
                 await Task.Delay(1000);

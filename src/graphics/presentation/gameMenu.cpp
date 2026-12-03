@@ -403,7 +403,7 @@ void DrawGameMenu(vk::Extent2D extent) {
     ImGui::PushFont(nullptr, 17.0f * scale);
     const float hint_width = ImGui::CalcTextSize(hint).x + 2.0f * 24.0f * scale;
     ImGui::PopFont();
-    const float desired_w = state.page == Page::Graphics ? 640.0f * scale : 460.0f * scale;
+    const float desired_w = state.page == Page::Graphics ? 700.0f * scale : 500.0f * scale;
     ImGui::SetNextWindowSize(
         {std::max(std::min(std::max(desired_w, hint_width), display.x - 56.0f * scale), 1.0f), 0.0f},
         ImGuiCond_Always);
@@ -431,13 +431,39 @@ void DrawGameMenu(vk::Extent2D extent) {
             ImGui::GetWindowDrawList()->AddRectFilled(start, {start.x + width, start.y + row_height},
                                                       IM_COL32(255, 255, 255, 40), 6.0f * scale);
         }
-        const float text_y = start.y + (row_height - ImGui::GetTextLineHeight()) * 0.5f;
-        ImGui::GetWindowDrawList()->AddText({start.x + 12.0f * scale, text_y}, IM_COL32(240, 240, 245, 255), label);
-        if (value != nullptr) {
-            const float value_width = ImGui::CalcTextSize(value).x;
-            ImGui::GetWindowDrawList()->AddText({start.x + width - value_width - 12.0f * scale, text_y},
-                                                IM_COL32(170, 200, 255, 255), value);
-        }
+        // Independent, clipped columns prevent long names and values from painting over
+        // each other. Fit text down to a readable floor, then ellipsize at UTF-8 boundaries.
+        const float pad = 12.0f * scale;
+        const float gap = 12.0f * scale;
+        const float inner = std::max(1.0f, width - 2.0f * pad);
+        const float left_w = value ? std::max(1.0f, (inner - gap) * 0.52f) : inner;
+        const float right_w = std::max(1.0f, inner - left_w - gap);
+        auto draw_cell = [&](const char* text, float x, float cell_w, bool right, ImU32 color) {
+            if (!text || cell_w <= 1.0f) return;
+            std::string fitted(text);
+            const float size = ImGui::GetFontSize();
+            const float measured = ImGui::CalcTextSize(fitted.c_str()).x;
+            const float floor = std::min(size, 15.0f * scale);
+            const float font_size = std::clamp(size * cell_w / std::max(1.0f, measured), floor, size);
+            ImGui::PushFont(nullptr, font_size);
+            if (ImGui::CalcTextSize(fitted.c_str()).x > cell_w) {
+                while (!fitted.empty() && ImGui::CalcTextSize((fitted + "...").c_str()).x > cell_w) {
+                    size_t cut = fitted.size() - 1;
+                    while (cut > 0 && (static_cast<unsigned char>(fitted[cut]) & 0xc0u) == 0x80u) --cut;
+                    fitted.resize(cut);
+                }
+                fitted += "...";
+            }
+            const float text_w = ImGui::CalcTextSize(fitted.c_str()).x;
+            const float y = start.y + (row_height - ImGui::GetTextLineHeight()) * 0.5f;
+            auto* draw = ImGui::GetWindowDrawList();
+            draw->PushClipRect({x, start.y}, {x + cell_w, start.y + row_height}, true);
+            draw->AddText({right ? x + std::max(0.0f, cell_w - text_w) : x, y}, color, fitted.c_str());
+            draw->PopClipRect();
+            ImGui::PopFont();
+        };
+        draw_cell(label, start.x + pad, left_w, false, IM_COL32(240, 240, 245, 255));
+        if (value) draw_cell(value, start.x + pad + left_w + gap, right_w, true, IM_COL32(170, 200, 255, 255));
         ImGui::Dummy({width, row_height});
 	};
 	if (state.page == Page::Main) {
@@ -462,7 +488,10 @@ void DrawGameMenu(vk::Extent2D extent) {
             ImGui::PopFont();
             row(0, "Back", nullptr);
         } else {
-            ImGui::Text("%s  —  Graphics (%s %s)", snap.game_name.c_str(), snap.title_id.c_str(), snap.version.c_str());
+            ImGui::TextWrapped("%s — Graphics", snap.game_name.c_str());
+            ImGui::PushFont(nullptr, 15.0f * scale);
+            ImGui::TextDisabled("%s  %s", snap.title_id.c_str(), snap.version.c_str());
+            ImGui::PopFont();
             if (snap.any_pending_restart) {
                 ImGui::PushFont(nullptr, 16.0f * scale);
                 ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.72f, 0.28f, 1.0f));
@@ -477,7 +506,7 @@ void DrawGameMenu(vk::Extent2D extent) {
             ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {12.0f * scale, 4.0f * scale});
             ImGui::PushFont(nullptr, 18.0f * scale);
             const float spacing = 4.0f * scale;
-            const float fixed   = 385.0f * scale;
+            const float fixed   = 450.0f * scale;
             const int   fit     = std::max(4, static_cast<int>((display.y * 0.92f - fixed) / (row_height + spacing)));
             const int   shown   = std::min(total, fit);
             static int  gfx_first = 0;
@@ -501,31 +530,16 @@ void DrawGameMenu(vk::Extent2D extent) {
                     const auto& st = snap.settings[filtered[static_cast<size_t>(idx - 1)]];
                     const bool staged_diff = (st.staged_has_override != st.has_override) ||
                                              (st.staged_has_override && st.formatted_staged != st.formatted_desired);
-                    const bool on_default = st.original_known &&
-                                            (!st.staged_has_override ||
-                                             st.formatted_staged == (st.formatted_original + " (Default)"));
                     std::string val;
                     if (st.conflict) {
                         val = "CONFLICT";
                     } else {
                         val = "< " + st.formatted_staged + (staged_diff ? "*" : "") + " >";
-                        if (st.original_known && !on_default && !st.formatted_original.empty()) {
-                            val += "  [" + st.formatted_original + " (Default)]";
-                        }
-                        if (st.effective_known) {
-                            val += "  [eff: " + st.formatted_effective + "]";
-                        }
-                        if (st.overwritten_by_game) {
-                            val += "  OVERWRITTEN";
-                        } else if (st.pending_restart) {
-                            val += "  RESTART*";
-                        } else if (st.apply_mode == ApplyMode::Live) {
-                            val += "  LIVE";
-                        } else if (st.apply_mode == ApplyMode::ReloadRequired) {
-                            val += "  RELOAD";
-                        } else {
-                            val += "  RESTART";
-                        }
+                        if (st.overwritten_by_game) val += "  !";
+                        else if (st.pending_restart) val += "  RESTART*";
+                        else if (st.apply_mode == ApplyMode::Live) val += "  LIVE";
+                        else if (st.apply_mode == ApplyMode::ReloadRequired) val += "  RELOAD";
+                        else val += "  RESTART";
                     }
                     row(idx, st.label.c_str(), val.c_str());
                 } else {
@@ -558,6 +572,13 @@ void DrawGameMenu(vk::Extent2D extent) {
             ImGui::PushFont(nullptr, 15.5f * scale);
             if (state.selected >= 1 && state.selected <= n_set) {
                 const auto& st = snap.settings[filtered[static_cast<size_t>(state.selected - 1)]];
+                ImGui::TextWrapped("%s", st.label.c_str());
+                std::string detail = "Selected: " + st.formatted_staged;
+                if (st.original_known) detail += "  |  Original: " + st.formatted_original + " (Default)";
+                if (st.effective_known) detail += "  |  Effective: " + st.formatted_effective;
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.76f, 0.88f, 1.0f, 1.0f));
+                ImGui::TextWrapped("%s", detail.c_str());
+                ImGui::PopStyleColor();
                 ImGui::TextWrapped("%s", st.description.c_str());
                 // Display full options with (Default) appended to the verified original option,
                 // or a visual slider bar with a labeled original tick for sliders.
@@ -637,7 +658,7 @@ void DrawGameMenu(vk::Extent2D extent) {
                 ImGui::TextWrapped("%s", snap.last_action_message.c_str());
                 ImGui::PopStyleColor();
             } else {
-                ImGui::TextDisabled("Left/Right: adjust value   L1/R1: category   Apply Changes commits live transaction.");
+                ImGui::TextWrapped("Left/Right: adjust value | L1/R1: category | Apply Changes: commit");
             }
             ImGui::PopFont();
         }
@@ -718,7 +739,7 @@ void DrawGameMenu(vk::Extent2D extent) {
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {12.0f * scale, 4.0f * scale});
         ImGui::PushFont(nullptr, 19.0f * scale);
         const float spacing = 4.0f * scale;
-        const float fixed   = 290.0f * scale;                       // title, header, hint lines, the note, padding
+        const float fixed   = 330.0f * scale;                       // title, header, hint lines, the note, padding
         const int   fit     = std::max(3, static_cast<int>((display.y * 0.92f - fixed) / (row_height + spacing)));
         const int   shown   = std::min(total, fit);
         static int  first   = 0;
@@ -767,6 +788,8 @@ void DrawGameMenu(vk::Extent2D extent) {
         ImGui::PopStyleVar();
         ImGui::Separator();
         ImGui::PushFont(nullptr, 16.0f * scale);
+        if (state.selected >= 0 && state.selected < static_cast<int>(cheats.size()))
+            ImGui::TextWrapped("%s", cheats[static_cast<size_t>(state.selected)].name.c_str());
         const auto message = CheatMessage();
         if (!message.empty())
             ImGui::TextWrapped("%s", message.c_str());
@@ -781,7 +804,9 @@ void DrawGameMenu(vk::Extent2D extent) {
 	}
 	ImGui::Separator();
 	ImGui::PushFont(nullptr, 17.0f * scale);
-	ImGui::TextDisabled("Cross / Enter: select    Circle / Esc: back    PS / F10: close");
+	ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+	ImGui::TextWrapped("Cross / Enter: select    Circle / Esc: back    PS / F10: close");
+	ImGui::PopStyleColor();
 	ImGui::PopFont();
 	ImGui::End();
 	ImGui::PopFont();

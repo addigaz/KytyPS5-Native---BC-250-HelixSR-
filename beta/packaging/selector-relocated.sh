@@ -19,6 +19,16 @@ user_spin_pacer="${KYTY_NATIVE_GPU_SPIN_PACER:-}"
 menu_settings="${KYTYPS5_MENU_SETTINGS:-}"
 graphics_settings="${KYTYPS5_GRAPHICS_SETTINGS:-}"
 graphics_smoke="${KYTY_GRAPHICS_SMOKE_TEST:-}"
+jitter32="${KYTY_GTA_JITTER32:-1}"
+fg_edge="${KYTY_FRAMEGEN_EDGE:-1}"
+fg_local="${KYTY_FRAMEGEN_LOCAL:-0.5,0.10,0.30}"
+fg_timing="${KYTY_FRAMEGEN_TIMING:-0}"
+fg_pg="${KYTY_FRAMEGEN_PG:-1}"
+fg_steady="${KYTY_FRAMEGEN_STEADY:-1}"
+apr_lookahead="${KYTY_APR_LOOKAHEAD:-2}"
+apr_fadvise="${KYTY_APR_FADVISE:-random}"
+case "$apr_lookahead" in 0|1|2|3) ;; *) apr_lookahead=2 ;; esac
+case "$apr_fadvise" in normal|random|sequential) ;; *) apr_fadvise=random ;; esac
 unmap_requested="${KYTYPS5_UNMAP_BATCH:-1}"
 ab_trace="${KYTYPS5_UNMAP_AB_TRACE:-0}"
 audio_test="${KYTY_BC250_AUDIO_TEST:-off}"
@@ -273,15 +283,42 @@ if [[ "$mode" == upstream && "$content_title" == PPSA38500 && -x "$gta_binary" &
         esac
         if [[ "$up_kind" != game ]]; then
             export KYTY_RENDER_PRESET_PATCH="$title_profiles/PPSA38500-render-$up_preset.json"
+            # Use the verified game-camera sampling patch by default with Helix.
+            # An explicitly enabled legacy jitter cheat already supplies these bytes.
+            case "${gta_profile##*/}" in
+                PPSA38500-01.002.001-f32c890c6adf.tested.json|PPSA38500-01.002.001-4a8b2d1dc72d.tested.json)
+                    if [[ "$jitter32" != 0 && -f "$title_profiles/PPSA38500-render-$up_preset-jitter32.json" ]]; then
+                        patch_path= prev_arg=
+                        for arg in "$@"; do
+                            if [[ "$prev_arg" == --game-patch ]]; then patch_path="$arg"; break; fi
+                            prev_arg="$arg"
+                        done
+                        if ! python3 -I - "$patch_path" <<'PYJITTER'
+import json,sys
+try:
+    mods=json.load(open(sys.argv[1]))["mods"]
+    present=any(m.get("enabled",True) and "32-phase PS5 Pro camera jitter" in m.get("name","") for m in mods)
+except (OSError,ValueError,TypeError,KeyError):
+    present=False
+sys.exit(0 if present else 1)
+PYJITTER
+                        then
+                            export KYTY_RENDER_PRESET_PATCH="$title_profiles/PPSA38500-render-$up_preset-jitter32.json"
+                        fi
+                    fi ;;
+            esac
         fi
         # These are the native mapping and streaming settings used in the CachyOS gameplay tests.
         export KYTY_NATIVE_GPU_VA_EXPLICIT=1 KYTY_NATIVE_GPU_VA_DEFER=0 KYTY_NATIVE_GPU_PRESPLIT_EXACT=1
-        export KYTY_APR_HOST_ARCHIVE=1 KYTY_APR_ARCHIVE_CACHE=1 KYTY_APR_LOOKAHEAD=1 KYTY_APR_ARCHIVE_COPY_ONCE=1
+        export KYTY_APR_HOST_ARCHIVE=1 KYTY_APR_ARCHIVE_CACHE=1 KYTY_APR_LOOKAHEAD="$apr_lookahead" KYTY_APR_ARCHIVE_COPY_ONCE=1
         export KYTY_AMM_UNBIND_BATCH=1 KYTY_ACM_ASYNC=1 KYTY_ACM_TWO_LEVEL=1 KYTY_ACM_STATS=0
         export KYTY_NATIVE_GPU_REGISTER_ONCE=1 KYTY_NATIVE_GPU_PACK_RESTORE=1 KYTY_NATIVE_GPU_TYPED_BASE_ELISION=1
         export KYTY_PM4_FLAT_REUSE=0 KYTY_QUIET_PLAY=1
         export KYTY_GTA_TAA_MASK=1 KYTY_HLX_EARLY_GUIDES=1 KYTY_HLX_DESPECKLE=1 KYTY_UPSCALER_COMPOSITE_KEEP_TAA=0
-        export KYTY_APR_FADVISE=normal KYTY_ZAR_FADVISE=random KYTY_DUALSENSE_BT_HAPTICS=0
+        export KYTY_APR_FADVISE="$apr_fadvise" KYTY_ZAR_FADVISE=random KYTY_DUALSENSE_BT_HAPTICS=0
+        # Keep the corrections available if native frame generation is enabled in the PS menu later.
+        export KYTY_FRAMEGEN_EDGE="$fg_edge" KYTY_FRAMEGEN_LOCAL="$fg_local"
+        export KYTY_FRAMEGEN_PG="$fg_pg" KYTY_FRAMEGEN_STEADY="$fg_steady"
         # Apply the large tested direct-memory budget only to the BC-250 with sufficient GTT.
         for dev in /sys/class/drm/card*/device; do
             if [[ "$(cat "$dev/vendor" 2>/dev/null || true)" == 0x1002 && "$(cat "$dev/device" 2>/dev/null || true)" == 0x13fe ]]; then
@@ -295,11 +332,13 @@ if [[ "$mode" == upstream && "$content_title" == PPSA38500 && -x "$gta_binary" &
             up_fg=fsr3
             case "$up_preset" in
                 performance) export KYTY_FRAMEGEN_WORKING_HEIGHT=1080 KYTY_FRAMEGEN_GUIDE_HEIGHT=1080 ;;
-                *) export KYTY_FRAMEGEN_WORKING_HEIGHT=1440 KYTY_FRAMEGEN_GUIDE_HEIGHT=1440 ;;
+                balanced) export KYTY_FRAMEGEN_WORKING_HEIGHT=1296 KYTY_FRAMEGEN_GUIDE_HEIGHT=1296 ;;
+                quality) export KYTY_FRAMEGEN_WORKING_HEIGHT=1440 KYTY_FRAMEGEN_GUIDE_HEIGHT=1440 ;;
             esac
             export KYTY_FRAMEGEN_REQUIRE_HUDLESS=1 KYTY_FRAMEGEN_OPTICAL_FLOW_DIVISOR=2
             export KYTY_FRAMEGEN_MV_CHECK=0 KYTY_FRAMEGEN_MV_DEPTH_BOUNDARY=0 KYTY_FRAMEGEN_MV_NO_ZERO=0
             export KYTY_FRAMEGEN_RGBA8_HUD_GUARD=1
+            export KYTY_FRAMEGEN_TIMING="$fg_timing"
         else
             up_fg=off
         fi
@@ -437,9 +476,32 @@ fi
 export KYTY_HLX_HOME="$beta_data/upscalers" KYTY_HLX_PROTON="$bundle_root/proton/files"
 hlx_fsr4_dll="$beta_data/upscalers/dlls/hlx/amd_fidelityfx_upscaler_dx12.dll"
 hlx_dlss_dll="$beta_data/upscalers/dlls/hlx-dlss/helixsr.dll"
+# Build the optional DLSS network only when selected, missing, and a real launch.
+# No background setup alongside gameplay; the progress screen exits before the game.
 if [[ "${KYTY_UPSCALER:-game}" == hlx_dlss_e && ! -f "$hlx_dlss_dll" ]]; then
-    echo '[Kyty launcher] Optional DLSS network is not prepared; using bundled HLX FSR 4. Run Setup Helix DLSS once if desired.' >&2
-    export KYTY_UPSCALER=hlx_fsr4
+    if [[ "$dry_run" != 1 && "${KYTYPS5_SAFE_LAUNCH:-0}" != 1 && "${KYTYPS5_HLX_DLSS_AUTO:-1}" != 0 &&
+          -x "$bundle_root/setup-helix-dlss.sh" && -f "$bundle_root/upscalers/HelixSR-3.4.1.zip" ]]; then
+        mkdir -p "$beta_data/upscalers"
+        status_file="$(mktemp "$beta_data/upscalers/.dlss-status.XXXXXXXX")"
+        printf 'title=Setting up HLX DLSS (one time)\nstate=running\npercent=-1\ntext=Starting...\nnote=The game starts when setup finishes.\n' > "$status_file"
+        "$upstream" --progress-screen "$status_file" >&2 &
+        setup_screen=$!
+        setup_rc=0
+        "$bundle_root/setup-helix-dlss.sh" --auto --status "$status_file" || setup_rc=$?
+        if (( setup_rc != 0 )); then
+            printf 'title=HLX DLSS setup\nstate=failed\npercent=-1\ntext=Setup failed. See log.\nnote=Starting game with FSR 4.\n' > "$status_file.tmp"
+            mv -f "$status_file.tmp" "$status_file"
+        fi
+        (sleep 8; kill "$setup_screen" 2>/dev/null || true) &
+        setup_guard=$!
+        wait "$setup_screen" 2>/dev/null || true
+        kill "$setup_guard" 2>/dev/null || true
+        rm -f "$status_file" "$status_file.tmp"
+    fi
+    if [[ ! -f "$hlx_dlss_dll" ]]; then
+        echo '[Kyty launcher] DLSS network is not ready; using bundled HLX FSR 4. Automatic setup will retry on the next launch.' >&2
+        export KYTY_UPSCALER=hlx_fsr4
+    fi
 fi
 if [[ "${KYTY_UPSCALER:-game}" == hlx_* || "${KYTY_UPSCALER:-game}" == auto ]] && [[ ! -f "$hlx_fsr4_dll" ]]; then
     echo "[Kyty launcher] HLX FSR 4 is missing from $beta_data/upscalers/dlls; using the game's own upscaler for this launch." >&2
