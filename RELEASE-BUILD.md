@@ -1,6 +1,6 @@
-# Beta 16 build and packaging
+# KytyPS5 Native BC-250 0.1.0 build and packaging
 
-Beta 16 reuses the validated launcher assets and native code from the existing package. Its launcher is republished after the portability changes. Only the archive object is rebuilt for the fast and serial consolidated core relinks; the existing Beta 16 emulator objects and archive libraries are retained. The candidate package was assembled and tested on CachyOS BC-250.
+The 0.1.0 package reuses the validated launcher assets and native code from the existing package. Its launcher is republished after the portability changes. Only the archive object is rebuilt for the fast and serial consolidated core relinks; the existing Beta 16 emulator objects and archive libraries are retained. The candidate package was assembled and tested on CachyOS BC-250.
 
 A from-source build of the consolidated backend uses the release source, its Git submodules, and the dependency revisions pinned by CMake:
 

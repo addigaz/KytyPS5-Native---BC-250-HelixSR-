@@ -1,4 +1,4 @@
-# Beta 16 packaging
+# KytyPS5 Native BC-250 0.1.0 packaging
 
 The [user guide](../../README.md) covers installation and play on CachyOS BC-250. The [build guide](../../RELEASE-BUILD.md) describes the source build and the validated-AppDir overlay, while [source provenance](../../SOURCE-PROVENANCE.md) and [validation](../../VALIDATION.md) record the current evidence and publication status.
 

@@ -167,7 +167,7 @@ if __name__ == '__main__':
     if '--json' in sys.argv:
         print(json.dumps(data, indent=2))
     else:
-        print('KytyPS5 Beta ' + data['version'])
+        print('KytyPS5 Native BC-250 ' + data['version'])
         for item in data['checks']:
             print(('PASS ' if item['ok'] else 'FAIL ') + item['name'] + ': ' + item['detail'])
         for key in ('cpu', 'memory', 'swap', 'schedulers', 'render_devices', 'kfd_topology', 'driver_parameters',

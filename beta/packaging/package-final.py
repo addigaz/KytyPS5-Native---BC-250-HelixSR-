@@ -6,7 +6,10 @@ if len(sys.argv)<4:raise SystemExit('usage: package-final.py AppDir dist manifes
 a=Path(sys.argv[1]).resolve();d=Path(sys.argv[2]).resolve();kind=sys.argv[3]
 d.mkdir(parents=True,exist_ok=True)
 v=(a/'VERSION').read_text().strip()
-name = 'KytyPS5-BC250-Beta16-x86_64' if v == '2026.12.03-beta16' else f'KytyPS5-BC250-{v}-x86_64'
+name = {
+    '0.1.0': 'KytyPS5-Native-BC-250-0.1.0-x86_64',
+    '2026.12.03-beta16': 'KytyPS5-BC250-Beta16-x86_64',
+}.get(v, f'KytyPS5-BC250-{v}-x86_64')
 if kind=='manifest':
     def digest(p):
         with p.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()

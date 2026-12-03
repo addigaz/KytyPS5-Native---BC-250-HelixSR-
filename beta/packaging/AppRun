@@ -26,7 +26,7 @@ case "${1:-}" in
     --version) cat "$bundle_root/VERSION"; exit 0 ;;
     --help)
         cat <<'HELP'
-KytyPS5 Beta for AMD BC-250 Linux
+KytyPS5 Native for AMD BC-250 Linux
   (no arguments)             Open the controller-first launcher
   --prepare-system           Optional BC-250 host presets. Use --status or --dry-run to review changes.
                              Applying and reverting presets require administrator access.

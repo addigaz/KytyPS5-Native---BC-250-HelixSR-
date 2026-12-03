@@ -34,8 +34,8 @@ cp -a -- "$repo/tools/upscaler-scan/kyty_upscaler_scan/"{game.py,__main__.py} "$
 install -m 755 "$fast" "$app/emulator/elf/kyty_emulator_native"
 ln -f -- "$app/emulator/elf/kyty_emulator_native" "$app/emulator/elf/kyty_emulator_gta_vi"
 install -m 755 "$serial" "$app/emulator/elf/kyty_emulator_archive_compat"
-printf '%s\n' 2026.12.03-beta16 > "$app/VERSION"
-sed -i 's/^Name=KytyPS5 Beta$/Name=KytyPS5 Beta 16/' "$app/kytyps5.desktop"
+printf '%s\n' 0.1.0 > "$app/VERSION"
+sed -i 's/^Name=.*/Name=KytyPS5 Native BC-250 0.1.0/' "$app/kytyps5.desktop"
 cat > "$app/upscalers/HELIXSR.md" <<'MD'
 # HelixSR 3.4.1
 
@@ -63,7 +63,9 @@ for path in sorted((app / 'emulator/elf').glob('kyty_emulator_*')):
         entry['origin'] = 'Beta 16 consolidated core with the updated archive object'
     backends[path.name] = entry
 payload = {
-    'version': '2026.12.03-beta16',
+    'version': '0.1.0',
+    'display_name': 'KytyPS5 Native BC-250 0.1.0',
+    'development_line': '2026.12.03-beta16',
     'status': 'release candidate',
     'source_commit': sys.argv[2],
     'upstream': base['upstream'],

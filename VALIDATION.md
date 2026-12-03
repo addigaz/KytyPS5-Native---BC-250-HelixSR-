@@ -1,4 +1,4 @@
-# Beta 16 release candidate validation
+# KytyPS5 Native BC-250 0.1.0 candidate validation
 
 The observed host was CachyOS BC-250, kernel `7.3.7-2.469-cachyos-bc250`, glibc 2.44, and Mesa RADV for AMD BC-250/GFX1013. The physical board reported 40 active compute units, 512 MiB VRAM and 14 GiB GTT. Those observations are specific to the validation board.
 

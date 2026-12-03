@@ -1,6 +1,6 @@
-# Beta 16 source provenance
+# KytyPS5 Native BC-250 0.1.0 source provenance
 
-KytyPS5-Native traces back to Superkeka's native project and the original Kyty contributors. Beta 16 retains the public project history and the Beta 12 through Beta 15 integration commits.
+KytyPS5-Native traces back to Superkeka's native project and the original Kyty contributors. Version 0.1.0 packages the Beta 16 development line and retains the public project history.
 
 | Component | Origin |
 |---|---|

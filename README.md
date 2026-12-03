@@ -1,15 +1,15 @@
-# KytyPS5 BC-250 Beta 16
+# KytyPS5 Native BC-250 0.1.0
 
-KytyPS5 Beta 16 is a native PS5 emulator package for AMD BC-250 (GFX1013) with a controller-first launcher. It includes a game library, direct archive playback, per-game settings, native graphics options, and offline contributor credits. This beta targets **CachyOS BC-250 on x86-64-v3**.
+KytyPS5 Native BC-250 0.1.0 is a native PS5 emulator package for AMD BC-250 (GFX1013) with a controller-first launcher. It includes a game library, direct archive playback, per-game settings, native graphics options, and offline contributor credits. This release targets **CachyOS BC-250 on x86-64-v3**.
 
 ## Start here
 
-1. Download the AppImage and `SHA256SUMS` from the Beta 16 release when the binaries are available.
+1. Download the AppImage and `SHA256SUMS` from the 0.1.0 release when the binaries are available.
 2. In the download directory, make the AppImage executable and start it.
 
    ```bash
-   chmod +x KytyPS5-BC250-Beta16-x86_64.AppImage
-   ./KytyPS5-BC250-Beta16-x86_64.AppImage
+   chmod +x KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage
+   ./KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage
    ```
 
 3. In the launcher, choose **Add Game Folder**. Pick a directory containing `eboot.bin`, a supported archive, or the parent directory of your library. Then select a game and choose **Play**.
@@ -23,16 +23,16 @@ If you downloaded both containers and the companion files, run the full checksum
 
 ```bash
 sha256sum -c SHA256SUMS
-grep -F '  KytyPS5-BC250-Beta16-x86_64.AppImage' SHA256SUMS | sha256sum -c -
+grep -F '  KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage' SHA256SUMS | sha256sum -c -
 ```
 
 If mounting the AppImage fails, use its extract-and-run mode. The TAR offers an extracted directory you can keep.
 
 ```bash
-./KytyPS5-BC250-Beta16-x86_64.AppImage --appimage-extract-and-run
+./KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage --appimage-extract-and-run
 
-tar -xzf KytyPS5-BC250-Beta16-x86_64.tar.gz
-./KytyPS5-BC250-Beta16-x86_64/AppRun
+tar -xzf KytyPS5-Native-BC-250-0.1.0-x86_64.tar.gz
+./KytyPS5-Native-BC-250-0.1.0-x86_64/AppRun
 ```
 
 Use the same options shown below with `AppRun` in the extracted directory.
@@ -116,7 +116,7 @@ Some version-checked titles expose extra **Frame Generation Corrections**. The m
 **Fixed 2×** doubles presentation frames. **Adaptive 60 FPS** aims for a 60 FPS presentation target. The two Lossless Scaling modes use the MAKO presentation layer and need a compatible `Lossless.dll` from your own Lossless Scaling installation. Kyty can detect it in a Steam library or import it explicitly:
 
 ```bash
-./KytyPS5-BC250-Beta16-x86_64.AppImage --setup-lossless "/path/to/Lossless.dll"
+./KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage --setup-lossless "/path/to/Lossless.dll"
 ```
 
 Choose one frame generator for troubleshooting. Active Lossless Scaling takes precedence over native FSR 3.1. If its DLL is unavailable, the launcher reports that the requested frame generation is off. Try the game with frame generation **Off** first if you see ghosting, uneven pacing, black screens or memory pressure.
@@ -131,7 +131,7 @@ You can play with game-native graphics before setting up anything here.
 2. Register Proton and import the ZIP. Keep the Proton directory in place because Kyty registers it by path.
 
    ```bash
-   ./KytyPS5-BC250-Beta16-x86_64.AppImage --import-upscalers \
+   ./KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage --import-upscalers \
      --proton "/path/to/Proton/files" \
      --helix-zip "/path/to/HelixSR-3.4.1.zip"
    ```
@@ -145,7 +145,7 @@ The official ZIP SHA-256 is `31ab3fcee0aa385712c123c6717dc579c60aeaeff40f705dbe9
 Register Proton and have the same official HelixSR ZIP available. Run this explicit setup from a terminal:
 
 ```bash
-./KytyPS5-BC250-Beta16-x86_64.AppImage \
+./KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage \
   --setup-helix-dlss "/path/to/HelixSR-3.4.1.zip"
 ```
 
@@ -162,8 +162,8 @@ HelixSR can prompt before obtaining NVIDIA components. Its setup generates the n
 ### Desktop shortcut and Safe Launch
 
 ```bash
-./KytyPS5-BC250-Beta16-x86_64.AppImage --install-desktop
-KYTYPS5_SAFE_LAUNCH=1 ./KytyPS5-BC250-Beta16-x86_64.AppImage
+./KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage --install-desktop
+KYTYPS5_SAFE_LAUNCH=1 ./KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage
 ```
 
 The desktop shortcut points to the current AppImage location. Run the installer again if you move it. Safe Launch selects the consolidated serial archive reader and disables optional graphics injection for launches in that session. Start the launcher again normally to return to your saved choices.
@@ -171,11 +171,11 @@ The desktop shortcut points to the current AppImage location. Run the installer 
 ### Diagnostic commands and optional host preparation
 
 ```bash
-./KytyPS5-BC250-Beta16-x86_64.AppImage --doctor
-./KytyPS5-BC250-Beta16-x86_64.AppImage --doctor --json
-./KytyPS5-BC250-Beta16-x86_64.AppImage --collect-report
-./KytyPS5-BC250-Beta16-x86_64.AppImage --prepare-system --status
-./KytyPS5-BC250-Beta16-x86_64.AppImage --prepare-system --dry-run
+./KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage --doctor
+./KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage --doctor --json
+./KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage --collect-report
+./KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage --prepare-system --status
+./KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage --prepare-system --dry-run
 ```
 
 The doctor reads CPU and GPU information, render and KFD access, kernel capabilities, memory and swap, and available session information. `--collect-report` saves a local diagnostic archive. Review it before sharing because logs can contain system details and paths. `--prepare-system --status` and `--prepare-system --dry-run` show the optional managed host presets. Applying those presets requires administrator access and a reboot. `--prepare-system --revert` reverses the managed preset changes. Skip these preparation commands on a correctly configured host.
@@ -195,4 +195,4 @@ The active XDG variables override these defaults. To update, quit the launcher a
 
 ## Contributors and source
 
-Beta 16 builds on the original Kyty work, Superkeka's KytyPS5-Native project, MastaG's BC-250 additions, and Lonewolf0622's HelixSR. **Tributes & Credits** presents the three original odes and formal credits offline. [Source provenance](SOURCE-PROVENANCE.md) · [Build guide](RELEASE-BUILD.md) · [Third-party notices](beta/packaging/THIRD-PARTY.md)
+KytyPS5 Native builds on the original Kyty work, Superkeka's KytyPS5-Native project, MastaG's BC-250 additions, and Lonewolf0622's HelixSR. **Tributes & Credits** presents the three original odes and formal credits offline. [Source provenance](SOURCE-PROVENANCE.md) · [Build guide](RELEASE-BUILD.md) · [Third-party notices](beta/packaging/THIRD-PARTY.md)
