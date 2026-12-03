@@ -276,12 +276,12 @@ if [[ "$mode" == upstream && "$content_title" == PPSA38500 && -x "$gta_binary" &
         fi
         # These are the native mapping and streaming settings used in the CachyOS gameplay tests.
         export KYTY_NATIVE_GPU_VA_EXPLICIT=1 KYTY_NATIVE_GPU_VA_DEFER=0 KYTY_NATIVE_GPU_PRESPLIT_EXACT=1
-        export KYTY_APR_HOST_ARCHIVE=1 KYTY_APR_ARCHIVE_CACHE=1 KYTY_APR_LOOKAHEAD=2 KYTY_APR_ARCHIVE_COPY_ONCE=1
+        export KYTY_APR_HOST_ARCHIVE=1 KYTY_APR_ARCHIVE_CACHE=1 KYTY_APR_LOOKAHEAD=1 KYTY_APR_ARCHIVE_COPY_ONCE=1
         export KYTY_AMM_UNBIND_BATCH=1 KYTY_ACM_ASYNC=1 KYTY_ACM_TWO_LEVEL=1 KYTY_ACM_STATS=0
         export KYTY_NATIVE_GPU_REGISTER_ONCE=1 KYTY_NATIVE_GPU_PACK_RESTORE=1 KYTY_NATIVE_GPU_TYPED_BASE_ELISION=1
         export KYTY_PM4_FLAT_REUSE=0 KYTY_QUIET_PLAY=1
         export KYTY_GTA_TAA_MASK=1 KYTY_HLX_EARLY_GUIDES=1 KYTY_HLX_DESPECKLE=1 KYTY_UPSCALER_COMPOSITE_KEEP_TAA=0
-        export KYTY_APR_FADVISE=random KYTY_ZAR_FADVISE=random KYTY_DUALSENSE_BT_HAPTICS=0
+        export KYTY_APR_FADVISE=normal KYTY_ZAR_FADVISE=random KYTY_DUALSENSE_BT_HAPTICS=0
         # Apply the large tested direct-memory budget only to the BC-250 with sufficient GTT.
         for dev in /sys/class/drm/card*/device; do
             if [[ "$(cat "$dev/vendor" 2>/dev/null || true)" == 0x1002 && "$(cat "$dev/device" 2>/dev/null || true)" == 0x13fe ]]; then
