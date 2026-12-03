@@ -142,6 +142,20 @@ inline bool KfdQueuesWanted() {
 	return on;
 }
 
+// U1: one bind of a BindBatch (GemBacking::BeginBindBatch/EndBindBatch).
+struct GemBindBatchItem {
+	uint64_t vaddr  = 0;
+	uint64_t size   = 0;
+	uint64_t offset = 0;
+	uint64_t gen    = 0;
+	bool     stale  = false; // over PRT or over a GPU-mapped view: MarkVaStale after landing, as BindViewResult does
+};
+struct GemBindBatchState {
+	bool                          active = false;
+	uint64_t                      point  = 0;
+	std::vector<GemBindBatchItem> items;
+};
+
 class GemBacking {
 public:
 	// Residency granularity. Listed in every submission, small blocks once cost CS time (16 MiB was
@@ -586,16 +600,69 @@ public:
 	// map their buffer, the others the dummy, a display buffer's bytes their carve (plain page flags, as
 	// CarveGuestRange maps them). REPLACE drops whatever was mapped there before. All guest memory is
 	// mapped readable, writable and executable (shaders live in guest memory).
-	enum class BindState { Rejected, Pending, Ready, Indeterminate, LegacyImplicit };
+	// Batched (U1, KYTY_AMM_U1=1): the bind's GEM_VAs went out but their fence is awaited by EndBindBatch(), which the
+	// AMM engine calls before anything can observe the map (the next non-map command, the submit's completion, the
+	// QueueOrder release of APR reads). Only the thread that called BeginBindBatch() gets it.
+	enum class BindState { Rejected, Pending, Ready, Indeterminate, LegacyImplicit, Batched };
 	struct BindResult {
 		BindState state    = BindState::Rejected;
 		uint64_t  point    = 0;
 		// Pending is publishable only under the established deferred submission protocol (VA_DEFER=1).
 		bool      deferred = false;
 		[[nodiscard]] bool Publishable() const {
-			return state == BindState::Ready || state == BindState::LegacyImplicit || (state == BindState::Pending && deferred);
+			return state == BindState::Ready || state == BindState::LegacyImplicit || state == BindState::Batched ||
+			       (state == BindState::Pending && deferred);
 		}
 	};
+
+	// U1: binds of the calling thread between BeginBindBatch() and EndBindBatch() skip their own page-table wait.
+	// EndBindBatch() waits once for the last of their timeline points (the SDMA runs page-table jobs in order, so that
+	// covers all of them), then publishes each view that is still the one bound (same generation), as BindViewResult
+	// does after its own wait. False when the fence did not land: the views stay unpublished and not GPU-mapped, and
+	// the caller must stop as MapView does for an unconfirmed bind. Not used under KYTY_NATIVE_GPU_VA_DEFER=1 (binds
+	// do not wait there) or without the VM timeline.
+	static void BeginBindBatch() {
+		t_bind_batch.active = true;
+	}
+	[[nodiscard]] static bool BindBatchOpen() { return t_bind_batch.active; }
+	bool EndBindBatch() {
+		auto& b  = t_bind_batch;
+		b.active = false;
+		if (b.items.empty()) {
+			b.point = 0;
+			return true;
+		}
+		std::vector<BindBatchItem> items;
+		items.swap(b.items);
+		const uint64_t point = b.point;
+		b.point              = 0;
+		bool stale           = false;
+		for (const auto& i: items) {
+			stale = stale || i.stale;
+		}
+		const bool                  landed = WaitVaUpdates(2000, point);
+		std::lock_guard<std::mutex> lock(m_lock);
+		if (landed && stale) {
+			MarkVaStale();
+		}
+		for (const auto& i: items) {
+			auto       it   = m_views.find(i.vaddr);
+			const bool same = it != m_views.end() && it->second.gen == i.gen && it->second.size == i.size && it->second.offset == i.offset;
+			if (!same) {
+				continue; // rebound or unbound since: that newer operation owns the range's state
+			}
+			it->second.gpu = landed;
+			if (landed) {
+				m_mapping_index.Replace(GpuMappingIndex::Kind::Direct, {i.vaddr, i.vaddr + i.size, true, 0ull});
+			}
+		}
+		m_u1_batches.fetch_add(1, std::memory_order_relaxed);
+		m_u1_binds.fetch_add(items.size(), std::memory_order_relaxed);
+		return landed;
+	}
+	[[nodiscard]] uint64_t U1Batches() const { return m_u1_batches.load(std::memory_order_relaxed); }
+	[[nodiscard]] uint64_t U1Binds() const { return m_u1_binds.load(std::memory_order_relaxed); }
+	[[nodiscard]] uint64_t VaWaitCount() const { return m_va_waits.load(std::memory_order_relaxed); }
 	bool BindView(uint64_t vaddr, uint64_t size, uint64_t offset) {
 		return BindViewResult(vaddr, size, offset).Publishable();
 	}
@@ -650,6 +717,14 @@ public:
 		}
 		const uint64_t point    = m_va_point;
 		const bool     deferred = ok && va_sync.defer && m_va_defer && point != va_sync.start;
+		// U1: the wait (and the publication after it) moves to EndBindBatch(). The view is already recorded as
+		// GPU-bound with bind_gen, exactly as during the unlocked wait below.
+		if (ok && t_bind_batch.active && !m_va_defer && m_va_syncobj != 0 && point != va_sync.start) {
+			va_sync.Cancel();
+			t_bind_batch.items.push_back({vaddr, size, offset, bind_gen, over_prt || replaced_gpu});
+			t_bind_batch.point = std::max(t_bind_batch.point, point);
+			return {BindState::Batched, point, false};
+		}
 		bool           landed   = false;
 		if (ok) {
 			// Release m_lock while waiting for the kernel page-table fence so unrelated threads
@@ -2296,10 +2371,17 @@ private:
 				since.compare_exchange_strong(prev, now);
 			} else if (now - prev >= 10.0 && since.compare_exchange_strong(prev, now)) {
 				const double span = now - prev;
-				std::fprintf(stderr, "gem va stats: %.0f/s map, %.0f/s unmap, %.0f/s clear, %.0f/s replace; %.0f/s with no buffer (PRT/clear), %.0f/s to a buffer\n",
+				static std::atomic<uint64_t> waits_prev {0}, u1_batches_prev {0}, u1_binds_prev {0};
+				const uint64_t waits = m_va_waits.load(std::memory_order_relaxed);
+				const uint64_t u1b   = m_u1_batches.load(std::memory_order_relaxed);
+				const uint64_t u1n   = m_u1_binds.load(std::memory_order_relaxed);
+				std::fprintf(stderr, "gem va stats: %.0f/s map, %.0f/s unmap, %.0f/s clear, %.0f/s replace; %.0f/s with no buffer (PRT/clear), %.0f/s to a buffer; page-table waits %.0f/s; u1 %.0f batches/s %.0f binds/s\n",
 				             static_cast<double>(by_op[1].exchange(0)) / span, static_cast<double>(by_op[2].exchange(0)) / span,
 				             static_cast<double>(by_op[3].exchange(0)) / span, static_cast<double>(by_op[4].exchange(0)) / span,
-				             static_cast<double>(prt.exchange(0)) / span, static_cast<double>(bo.exchange(0)) / span);
+				             static_cast<double>(prt.exchange(0)) / span, static_cast<double>(bo.exchange(0)) / span,
+				             static_cast<double>(waits - waits_prev.exchange(waits)) / span,
+				             static_cast<double>(u1b - u1_batches_prev.exchange(u1b)) / span,
+				             static_cast<double>(u1n - u1_binds_prev.exchange(u1n)) / span);
 			}
 		}
 		GemVaTimeline v;
@@ -3808,6 +3890,11 @@ private:
 	uint32_t                      m_va_syncobj = 0;       // GEM_VA update fences (InitVaTimeline), 0 without
 	mutable uint64_t              m_va_point   = 0;       // the last VaOp's timeline point
 	mutable std::atomic<uint64_t> m_va_waits {0};         // WaitVaUpdates calls
+	// U1 (BeginBindBatch/EndBindBatch): the binds of this thread whose fence wait is postponed to EndBindBatch.
+	using BindBatchItem = GemBindBatchItem;
+	static inline thread_local GemBindBatchState t_bind_batch;
+	std::atomic<uint64_t>                     m_u1_batches {0};
+	std::atomic<uint64_t>                     m_u1_binds {0};
 	mutable std::atomic<uint32_t> m_va_slow {0};          // slow or failed ones logged
 	struct VaRecent {
 		uint64_t point;

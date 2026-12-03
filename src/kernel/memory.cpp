@@ -2338,6 +2338,23 @@ static bool IsAmmMemoryRange(uint64_t vaddr, size_t size) {
 	       size <= kExtendedMemoryBase + kExtendedMemorySize - vaddr;
 }
 
+void AmmBindBatchBegin() {
+#if KYTY_GEM_BACKING_SUPPORTED
+	if (GetGemBacking() != nullptr) {
+		Libs::Graphics::NativeGpu::GemBacking::BeginBindBatch();
+	}
+#endif
+}
+
+bool AmmBindBatchEnd() {
+#if KYTY_GEM_BACKING_SUPPORTED
+	if (auto* gem = GetGemBacking(); gem != nullptr) {
+		return gem->EndBindBatch();
+	}
+#endif
+	return true;
+}
+
 int UnmapAmmMemory(uint64_t vaddr, size_t size) {
 	std::lock_guard<std::recursive_mutex> memory_operation_lock(g_memory_operation_mutex);
 	if (!IsAmmMemoryRange(vaddr, size)) return KERNEL_ERROR_EINVAL;
