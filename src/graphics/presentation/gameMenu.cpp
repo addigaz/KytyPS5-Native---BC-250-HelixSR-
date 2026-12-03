@@ -393,16 +393,23 @@ void DrawGameMenu(vk::Extent2D extent) {
 	}
 	const ImVec2 display(static_cast<float>(extent.width), static_cast<float>(extent.height));
 	const float  scale = std::max(std::min(display.x / 1280.0f, display.y / 720.0f), 0.5f);
-	ImGui::GetBackgroundDrawList()->AddRectFilled({0.0f, 0.0f}, display, IM_COL32(0, 0, 0, 170));
-	ImGui::SetNextWindowPos({display.x * 0.5f, display.y * 0.5f}, ImGuiCond_Always, {0.5f, 0.5f});
+	// No full-screen dark backdrop so the live game remains clearly visible while adjusting settings.
+	if (state.page == Page::Graphics) {
+		ImGui::SetNextWindowPos({28.0f * scale, display.y * 0.5f}, ImGuiCond_Always, {0.0f, 0.5f});
+	} else {
+		ImGui::SetNextWindowPos({display.x * 0.5f, display.y * 0.5f}, ImGuiCond_Always, {0.5f, 0.5f});
+	}
     constexpr const char* hint = "Cross / Enter: select    Circle / Esc: back    PS / F10: close";
     ImGui::PushFont(nullptr, 17.0f * scale);
     const float hint_width = ImGui::CalcTextSize(hint).x + 2.0f * 24.0f * scale;
     ImGui::PopFont();
-    const float desired_w = state.page == Page::Graphics ? 760.0f * scale : 460.0f * scale;
+    const float desired_w = state.page == Page::Graphics ? 640.0f * scale : 460.0f * scale;
     ImGui::SetNextWindowSize(
-        {std::max(std::min(std::max(desired_w, hint_width), display.x - 32.0f), 1.0f), 0.0f},
+        {std::max(std::min(std::max(desired_w, hint_width), display.x - 56.0f * scale), 1.0f), 0.0f},
         ImGuiCond_Always);
+	ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.06f, 0.08f, 0.12f, 0.86f));
+	ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.45f, 0.62f, 0.85f, 0.45f));
+	ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f * scale);
 	ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {24.0f * scale, 22.0f * scale});
 	ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {12.0f * scale, 12.0f * scale});
 	ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 10.0f * scale);
@@ -778,7 +785,8 @@ void DrawGameMenu(vk::Extent2D extent) {
 	ImGui::PopFont();
 	ImGui::End();
 	ImGui::PopFont();
-	ImGui::PopStyleVar(3);
+	ImGui::PopStyleVar(4);
+	ImGui::PopStyleColor(2);
 }
 
 } // namespace Libs::Graphics
