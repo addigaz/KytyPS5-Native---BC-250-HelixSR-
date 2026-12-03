@@ -2,6 +2,10 @@
 # Build the user-owned DLSS network with the original HelixSR setup.
 set -euo pipefail
 
+if [[ $# == 0 && -t 0 ]]; then
+    read -r -e -p 'Absolute path to the official HelixSR 3.4.1 ZIP: ' archive || exit 2
+    [[ -n "$archive" ]] && set -- "$archive"
+fi
 [[ $# == 1 ]] || { echo 'Usage: AppRun --setup-helix-dlss /path/to/HelixSR-3.4.1.zip' >&2; exit 2; }
 bundle="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 share="${KYTYPS5_DATA_ROOT:?}/upscalers"

@@ -1,35 +1,66 @@
 # KytyPS5 BC-250 Beta 16
 
-KytyPS5 Beta 16 combines the native PS5 emulator for AMD BC-250 (GFX1013) with a controller-first launcher, a consolidated runtime, and direct ZArchive game loading. It targets a correctly configured CachyOS BC-250 installation on x86-64-v3.
+KytyPS5 Beta 16 is a native PS5 emulator package for AMD BC-250 (GFX1013) with a controller-first launcher. It includes a game library, direct archive playback, per-game settings, native graphics options, and offline contributor credits. This beta targets **CachyOS BC-250 on x86-64-v3**.
 
-## Quick start
+## Start here
+
+1. Download the AppImage and `SHA256SUMS` from the Beta 16 release when the binaries are available.
+2. In the download directory, make the AppImage executable and start it.
+
+   ```bash
+   chmod +x KytyPS5-BC250-Beta16-x86_64.AppImage
+   ./KytyPS5-BC250-Beta16-x86_64.AppImage
+   ```
+
+3. In the launcher, choose **Add Game Folder**. Pick a directory containing `eboot.bin`, a supported archive, or the parent directory of your library. Then select a game and choose **Play**.
+4. Start with **Dmorazasanchez**, **Game default** reconstruction, and frame generation **Off**. This gives you a baseline for that game and host. The launcher can close during play and reopen when the game exits.
+
+Once the AppImage is executable, it can also open from a graphical file manager. Use the same AppImage as a non-Steam game's executable when adding it to Steam and leave forced Proton compatibility off. This is a Linux application. Proton is used separately by the optional HLX helper. A compatible Gamescope session supplies its own display environment. The main launch path runs as your normal user.
+
+### Verify or run without FUSE
+
+If you downloaded both containers and the companion files, run the full checksum list. For a single AppImage download, select its line from the same list.
 
 ```bash
-chmod +x KytyPS5-BC250-Beta16-x86_64.AppImage
-./KytyPS5-BC250-Beta16-x86_64.AppImage
+sha256sum -c SHA256SUMS
+grep -F '  KytyPS5-BC250-Beta16-x86_64.AppImage' SHA256SUMS | sha256sum -c -
 ```
 
-Open **Add Game Folder** in the launcher and choose an extracted game directory, a supported archive, or a library directory containing either. Select a game and press **Play**. The emulator can close the launcher while playing and reopen it when the game exits. A configured host can launch as the current user, including from the graphical file manager or as a non-Steam game. An appropriate Gamescope session can manage its own display.
+If mounting the AppImage fails, use its extract-and-run mode. The TAR offers an extracted directory you can keep.
 
-If AppImage mounting is unavailable, unpack the TAR and run `AppRun` from the extracted directory. The AppImage also exposes the standard `--appimage-extract-and-run` option. Verify downloads using `sha256sum -c SHA256SUMS`.
+```bash
+./KytyPS5-BC250-Beta16-x86_64.AppImage --appimage-extract-and-run
 
-## Host requirements
+tar -xzf KytyPS5-BC250-Beta16-x86_64.tar.gz
+./KytyPS5-BC250-Beta16-x86_64/AppRun
+```
 
-Use an AMD BC-250 with a BC-250-capable AMDGPU/KFD kernel, Mesa RADV, the Vulkan loader, and read/write access to the matching DRM render node and `/dev/kfd`. The console renderer uses queue and memory features provided by the host. A display session with X11 or Xwayland, working host audio for sound, and access to input devices are needed for the corresponding features. The packaged launcher includes .NET and Python. It uses host graphics, display and C++ runtime libraries.
+Use the same options shown below with `AppRun` in the extracted directory.
 
-The package's highest direct ELF imports are glibc **2.44**, GLIBCXX **3.4.35**, and CXXABI **1.3.13**. The consolidated fast and serial cores themselves import glibc **2.38**. The compatibility graphics and MastaG reference routes account for the higher package floor. The release validation host is CachyOS BC-250 with kernel 7.3.7 and glibc 2.44. Kernel and driver capability requirements matter more than the kernel version alone. See `VALIDATION.md` for exactly what was exercised.
+## Host requirements and validation
 
-## Archives
+- **Hardware** is an AMD BC-250 with an x86-64-v3 CPU. Available cores, compute units, VRAM and GTT vary by board and host configuration.
+- **Driver stack** is a BC-250-capable AMDGPU/KFD kernel, Mesa RADV, the Vulkan loader, and read/write access to the matching `/dev/dri/renderD*` and `/dev/kfd`. The host supplies GPU queues, memory mappings and synchronization.
+- **Userspace** for the complete candidate imports glibc **2.44**, GLIBCXX **3.4.35**, and CXXABI **1.3.13**. The consolidated fast and serial cores themselves import glibc **2.38**. Compatibility graphics and the MastaG reference route contribute to the higher package floor. The bundle includes .NET and Python.
+- **Desktop and input** use the host display, audio and input services. Use X11 or an Xwayland-enabled session for the launcher. DualSense discovery depends on the system exposing the controller to SDL.
 
-| Game input | Consolidated fast reader | Consolidated serial reader |
+Validation used CachyOS BC-250 kernel `7.3.7-2.469-cachyos-bc250`, glibc 2.44 and Mesa RADV for GFX1013. The tested board reported 40 active compute units, 512 MiB VRAM and 14 GiB GTT. Those are observations from that board. The validation report covers launcher startup, isolated user state, Labwc/Xwayland, headless Gamescope, controller input, archive fixtures and supervised launch handoff. Live gameplay, HDR, VRR and optional graphics performance remain unverified for the candidate. [Validation report](VALIDATION.md)
+
+## Library and archives
+
+| Input | Parallel reader | Compatibility reader |
 |---|---|---|
-| Extracted directory with `eboot.bin` | Yes | Yes |
+| Extracted game directory with `eboot.bin` | Yes | Yes |
 | Standard ZArchive with Zstandard blocks, `.zar` | Yes | Yes |
 | KYL4 ZArchive with LZ4 blocks, `.zar`, `.lz4.zar`, or `.lz4` | Yes | Yes |
 
-Fast ZAR is a coalesced reader for standard ZArchive and KYL4. Choose **Developer Settings → Archives** for the serial reader. Both readers open archives in place, including games in a nested directory. The launcher caches only selected metadata and artwork. A standalone LZ4 stream needs conversion to a KYL4 archive. Reference executables accept extracted games or a supported standard ZArchive. Select the consolidated backend to play KYL4.
+The two readers are available with the consolidated backend. **Parallel (Zstd / KYL4)** is the default and coalesces reads of compressed blocks. **Compatibility (serial)** reads the same formats through a simpler I/O path. Use the serial reader if you are investigating archive errors or streaming problems. The **Compatibility performance profile** and the **Compatibility archive reader** are separate settings.
 
-For legally obtained game data, use the Exzap ZArchive CLI for a standard archive from an extracted folder, or Packwright 1.4.3 for supported PS5 debug packages. Packwright streams supported inputs directly into a standard ZArchive. [Exzap ZArchive](https://github.com/Exzap/ZArchive) · [Packwright 1.4.3](https://github.com/itsmemac/Packwright/releases/tag/v1.4.3)
+The launcher reads title, version and artwork directly from a supported archive, including a game inside a nested directory. It caches the selected metadata and hands the original archive plus its nested path to the core. Archives can remain on an external drive. If a drive's mount path changes, add the library again under its new path. A standalone LZ4 stream needs conversion to a KYL4 ZArchive. Choose the consolidated backend for KYL4. The reference executables accept extracted games and their supported standard ZArchive inputs.
+
+### Create an archive
+
+Use legally obtained, supported game data. Exzap ZArchive writes a standard archive from an extracted directory. Packwright 1.4.3 can stream supported PS5 debug packages into standard ZArchive without first creating a complete extracted game directory. Check the generated archive before relying on it.
 
 ```bash
 zarchive /path/to/extracted-game /path/to/game.zar
@@ -37,42 +68,131 @@ packwright convert /path/to/supported-debug.pkg --to zar -o /path/to/game.zar
 packwright verify /path/to/game.zar
 ```
 
-Use a converter that explicitly writes the KYL4 footer and LZ4 blocks to create `.lz4.zar` files. Packwright 1.4.3 produces standard ZArchive. No standalone KYL4 converter has been verified for redistribution with this build.
+A KYL4 archive needs a writer that explicitly emits the KYL4 format. The file extension alone does not change the codec. A standalone KYL4 converter remains outside the verified distribution. [Exzap ZArchive](https://github.com/Exzap/ZArchive) · [Packwright 1.4.3](https://github.com/itsmemac/Packwright/releases/tag/v1.4.3)
 
-## Profiles and graphics
+## Performance profiles
 
-**Dmorazasanchez** is the recommended profile. **MastaG**, **Superkeka Main**, and **Superkeka Dev** apply different integrated runtime settings to the consolidated core. **Compatibility** selects conservative settings. **Custom** lets you override individual strategies. A game's settings can inherit the global profile. Developer Settings shows capability evidence, effective settings, legacy routes and reference executables. Experimental GPU memory options require particular driver capabilities and should be selected deliberately.
+Open **Settings → Performance Profiles** for the global selection. To try a change on one game, open that game's settings. Use **Inspect configuration** for one profile or **Compare profiles** for the settings that differ.
 
-Display & Graphics offers independent render and output choices where the title supports them. Upscaling & Frame Generation includes game-native reconstruction, the supported HelixSR options, and native FSR 3.1 frame generation. Version-checked title profiles expose applicable correction, frame pacing, APR, patch and cheat controls. The DualSense PS button opens the in-game controls where supported.
+| Profile | What it changes |
+|---|---|
+| **Dmorazasanchez** | Recommended starting point. Uses the consolidated defaults, including block-aware AMM allocation, adjacent unbind batching and synchronous virtual-memory completion by default. |
+| **MastaG** | Uses the smallest suitable contiguous AMM range and requests renderer unbind batching, presentation drain isolation, stream renewal after mapping changes, explicit synchronization and deferred VA completion. The core probes the driver before activating optional paths. Settings supported only by the MastaG reference engine are shown in Developer Settings. |
+| **Superkeka Main** | Uses first-fit AMM allocation. Choose **Main** on the Superkeka card and apply it. |
+| **Superkeka Dev** | Uses block-aware best-fit AMM allocation. Choose **Dev** on the same card and apply it. |
+| **Compatibility** | Uses conservative memory mapping and batching settings, disables GEM_VA2 and deferred VA completion requests, and uses APR lookahead mode 0. |
+| **Custom** | Starts with the consolidated defaults and applies your individual strategy choices. |
 
-### Optional HelixSR and Lossless Scaling
+Both Superkeka variants request a transient per-game no-swap scope where the user session permits it. The system swap configuration stays in place. If the scope is unavailable, the host session policy applies.
 
-Game-native reconstruction works without optional components. For the HLX FSR 4 path, obtain HelixSR 3.4.1 and the compatible Proton 11 runtime used for the helper. Register the Proton `files` directory and import the official HelixSR ZIP. The importer checks the ZIP's SHA-256 and copies the runtime files into your data directory. [HelixSR 3.4.1](https://github.com/lonewolf0622/HelixSR/releases/tag/v3.4.1)
+A per-game profile can inherit the global configuration. **Restore profile defaults** returns the selected scope to its base strategy values. **Inherit global performance settings** clears the game-specific profile and strategy overrides. The active profile and manual overrides are visible in the launcher. If a driver feature falls back, the selected profile stays saved. Check Developer Settings and the launch log for the effective result.
+
+### Developer options and reference engines
+
+- **Kernel capabilities** shows evidence for GEM_VA2, deferred TLB batching, explicit synchronization and EOP. Some facts are available before launch. Effective initialization comes from the core's startup log.
+- **AMM** controls how the guest memory allocator finds ranges and batches map or unmap work. **APR** controls archive streaming. APR lookahead modes 0–3 and normal, random or sequential read advice can be selected where supported. The physical storage and game workload affect the result.
+- **Reference executables** are separate MastaG and Superkeka Dev routes for technical comparison. Their saves are isolated from the default consolidated route. Superkeka Main is available as an integrated profile. Legacy and reference engines can expose a narrower graphics and archive feature set.
+- **Experimental options** include selected GPU-memory and PRT strategies. Keep the profile defaults unless testing a specific feature and reviewing the startup evidence.
+- **Ray tracing** is a separate option on supported routes. Patches and cheats are checked against the selected game's identity and version. Keep corrections, patches and performance tests independent so you can identify the source of a change.
+
+## Graphics, reconstruction and frame generation
+
+Three settings describe different parts of the graphics pipeline.
+
+1. **Render resolution** controls the internal rendered image where the title allows it. With an HLX ratio preset, internal rendering is relative to the selected reconstruction output.
+2. **Reconstruction output** is the image size produced by the selected upscaler. **Use screen resolution** follows the screen setting. A supported preset can reconstruct at an intermediate size such as 1440p or 1800p before output scaling.
+3. **Display resolution and refresh rate** describe the presentation target. The compositor and display decide which output modes, HDR and VRR capabilities are available.
+
+For a new title, start with **Game default** reconstruction. This lets the title use its native TAA or reconstruction path. After setup, **Automatic** can select HLX FSR 4 for a compatible title. **HLX / FSR 4** and **HLX / DLSS (Model E)** request specific methods. The launcher keeps the saved selection and reports the effective game-native fallback when a requested component is unavailable. Some resolution and reconstruction changes apply on the next launch.
+
+### Native FSR 3.1 frame generation
+
+In **Upscaling & Frame Generation**, use **Frame Generation → FSR 3 · 2×** on a supported title. The core uses the game's depth and motion to insert a generated frame between rendered frames. **Automatic** can enable it below 50 rendered FPS where supported, and the core can pause it under memory pressure. A 30 FPS render rate with 2× frame generation can present around 60 FPS while the game logic and input still follow its rendered frames.
+
+Some version-checked titles expose extra **Frame Generation Corrections**. The master switch controls four corrections together and keeps their individual choices. Depending on the verified title, you may see screen-edge correction, local shadow or vehicle correction, character and occluder correction, and temporal shadow stabilization. Local strength adjusts the local correction. Resolution-aware working buffers and 32-phase jitter, depth, motion and history corrections are used on the matching integration paths. These controls can differ by title and build.
+
+### Lossless Scaling frame generation
+
+**Fixed 2×** doubles presentation frames. **Adaptive 60 FPS** aims for a 60 FPS presentation target. The two Lossless Scaling modes use the MAKO presentation layer and need a compatible `Lossless.dll` from your own Lossless Scaling installation. Kyty can detect it in a Steam library or import it explicitly:
 
 ```bash
-./KytyPS5-BC250-Beta16-x86_64.AppImage --import-upscalers \
-  --proton /path/to/Proton/files --helix-zip /path/to/HelixSR-3.4.1.zip
-./KytyPS5-BC250-Beta16-x86_64.AppImage --setup-helix-dlss /path/to/HelixSR-3.4.1.zip
+./KytyPS5-BC250-Beta16-x86_64.AppImage --setup-lossless "/path/to/Lossless.dll"
 ```
 
-Run the second command only to build the optional DLSS Model E files locally through HelixSR's setup. If optional files are missing, the game log records the requested reconstruction method and the effective game-native fallback. The selected profile stays saved. For Lossless Scaling, supply your own compatible `Lossless.dll` with `--setup-lossless /path/to/Lossless.dll`, or use a detected Steam installation.
+Choose one frame generator for troubleshooting. Active Lossless Scaling takes precedence over native FSR 3.1. If its DLL is unavailable, the launcher reports that the requested frame generation is off. Try the game with frame generation **Off** first if you see ghosting, uneven pacing, black screens or memory pressure.
 
-## Troubleshooting and updates
+## Set up optional HelixSR
 
-`--doctor` reads host capabilities without starting a game. `--collect-report` creates a local diagnostic archive. If a hardware-dependent path fails, use the runtime log and the Developer Settings capability view to distinguish driver support from an unsupported option. If an archive fails, check that it is complete and uses a supported footer and codec. Safe Launch selects the serial reader and disables optional graphics injection for that launch.
+You can play with game-native graphics before setting up anything here.
 
-Optional host administration is separate. Use `--prepare-system --status` or `--prepare-system --dry-run` to inspect the existing helper and presets. Applying the presets requires administrator access and a reboot. Review the proposed changes before using them.
+### HLX FSR 4
 
-Replace the AppImage to update. With default XDG paths, the launcher uses:
+1. Obtain the official **HelixSR 3.4.1 ZIP** and a compatible **Proton Wine 11** runtime. Use the Proton `files` directory that contains executable `bin/wine`. [HelixSR 3.4.1 ZIP](https://github.com/lonewolf0622/HelixSR/releases/download/v3.4.1/HelixSR-3.4.1.zip) · [CachyOS Proton](https://github.com/CachyOS/proton-cachyos)
+2. Register Proton and import the ZIP. Keep the Proton directory in place because Kyty registers it by path.
 
-- `~/.config/KytyPS5-Beta` for settings and profiles.
-- `~/.local/share/KytyPS5-Beta/runtime/_SaveData` for game saves.
-- `~/.local/share/KytyPS5-Beta` for other game data, including patches and optional imports.
-- `~/.cache/KytyPS5-Beta` for archive metadata and artwork.
-- `~/.local/state/KytyPS5-Beta` for diagnostics and launch logs.
+   ```bash
+   ./KytyPS5-BC250-Beta16-x86_64.AppImage --import-upscalers \
+     --proton "/path/to/Proton/files" \
+     --helix-zip "/path/to/HelixSR-3.4.1.zip"
+   ```
 
-The active XDG roots override these defaults. Back up the data and settings before moving them to another machine.
+3. The importer checks Proton Wine's major version and verifies the ZIP hash. It copies the selected Vulkan and DX12 FSR files and notices into your Kyty data directory. Check `--doctor`, choose **HLX / FSR 4** or **Automatic** for a compatible game, then check its launch log for the effective graphics path.
 
-## Contributors
+The official ZIP SHA-256 is `31ab3fcee0aa385712c123c6717dc579c60aeaeff40f705dbe91753f96ac46da`. Pass the original release ZIP to the importer. If Proton moves, register its new `files` path. A successful import confirms local file availability. A game launch provides the evidence that the route initialized.
 
-Based on the original Kyty work, Superkeka's KytyPS5-Native project, MastaG's BC-250 additions, and Lonewolf0622's HelixSR. **Tributes & Credits** contains the three original odes and the formal credits offline. See [SOURCE-PROVENANCE.md](SOURCE-PROVENANCE.md) and [THIRD-PARTY.md](beta/packaging/THIRD-PARTY.md).
+### HLX DLSS Model E
+
+Register Proton and have the same official HelixSR ZIP available. Run this explicit setup from a terminal:
+
+```bash
+./KytyPS5-BC250-Beta16-x86_64.AppImage \
+  --setup-helix-dlss "/path/to/HelixSR-3.4.1.zip"
+```
+
+HelixSR can prompt before obtaining NVIDIA components. Its setup generates the network locally and places the result under the Kyty user data directory. The optional desktop shortcut also opens setup in a terminal and asks for the ZIP path. When setup succeeds, choose **HLX / DLSS (Model E)** for the applicable title and restart the game. A game launch does not initiate a network download or substitute FSR 4 for missing DLSS. See the startup log for the recorded fallback if initialization fails.
+
+## Controller, operation and troubleshooting
+
+- Use the DualSense PS button to open the in-game controls where supported. In the launcher, use the D-pad and confirm/back buttons. On a keyboard, use arrows, Enter and Escape. `F3` opens settings, `F4` opens the library, `F10` opens session controls, and `F11` toggles fullscreen.
+- **The launcher fails to start.** Run it from a terminal so you can see the error. Try the TAR's `AppRun` if FUSE mounting fails.
+- **The library skips an archive.** Check that the input exists, the mount path is stable, the archive is complete, and its content matches the codec. Try adding it directly. For playback failures, try **Compatibility (serial)** on the consolidated backend.
+- **The game fails to initialize graphics.** Run the doctor. Check RADV selection, render-node access and KFD access. Try the **Compatibility** profile or start the launcher with the Safe Launch environment setting below to see whether optional paths are involved. A host without the required AMDGPU/KFD features needs a suitable host configuration.
+- **A setting did not take effect.** Check the game-specific profile, the selected executable and its log. Reopen the game after changing startup-only graphics settings. The title, version and capability checks can determine which controls apply.
+
+### Desktop shortcut and Safe Launch
+
+```bash
+./KytyPS5-BC250-Beta16-x86_64.AppImage --install-desktop
+KYTYPS5_SAFE_LAUNCH=1 ./KytyPS5-BC250-Beta16-x86_64.AppImage
+```
+
+The desktop shortcut points to the current AppImage location. Run the installer again if you move it. Safe Launch selects the consolidated serial archive reader and disables optional graphics injection for launches in that session. Start the launcher again normally to return to your saved choices.
+
+### Diagnostic commands and optional host preparation
+
+```bash
+./KytyPS5-BC250-Beta16-x86_64.AppImage --doctor
+./KytyPS5-BC250-Beta16-x86_64.AppImage --doctor --json
+./KytyPS5-BC250-Beta16-x86_64.AppImage --collect-report
+./KytyPS5-BC250-Beta16-x86_64.AppImage --prepare-system --status
+./KytyPS5-BC250-Beta16-x86_64.AppImage --prepare-system --dry-run
+```
+
+The doctor reads CPU and GPU information, render and KFD access, kernel capabilities, memory and swap, and available session information. `--collect-report` saves a local diagnostic archive. Review it before sharing because logs can contain system details and paths. `--prepare-system --status` and `--prepare-system --dry-run` show the optional managed host presets. Applying those presets requires administrator access and a reboot. `--prepare-system --revert` reverses the managed preset changes. Skip these preparation commands on a correctly configured host.
+
+## Saves, updates and offline use
+
+| Location with default XDG paths | Contents |
+|---|---|
+| `~/.config/KytyPS5-Beta` | Library settings, profiles, and per-game selections |
+| `~/.local/share/KytyPS5-Beta/runtime/_SaveData` | Consolidated game saves |
+| `~/.local/share/KytyPS5-Beta/reference-runtime` | Per-reference writable game data |
+| `~/.local/share/KytyPS5-Beta` | Patches, auxiliary data and optional graphics imports |
+| `~/.cache/KytyPS5-Beta` | Archive metadata and artwork cache |
+| `~/.local/state/KytyPS5-Beta` | Launch logs and diagnostic state |
+
+The active XDG variables override these defaults. To update, quit the launcher and replace the AppImage or extracted directory. Keep the XDG directories to retain your choices and saves. The launcher, library and core work offline with local game data and an already configured host. Optional setup is separate.
+
+## Contributors and source
+
+Beta 16 builds on the original Kyty work, Superkeka's KytyPS5-Native project, MastaG's BC-250 additions, and Lonewolf0622's HelixSR. **Tributes & Credits** presents the three original odes and formal credits offline. [Source provenance](SOURCE-PROVENANCE.md) · [Build guide](RELEASE-BUILD.md) · [Third-party notices](beta/packaging/THIRD-PARTY.md)
