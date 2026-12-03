@@ -747,7 +747,7 @@ struct Generator::Impl {
 		}();
 		if (!MakeImage(depth, vk::Format::eR32Sfloat, cap, read) ||
 		    !MakeImage(motion, vk::Format::eR16G16Sfloat, cap, read | vk::ImageUsageFlagBits::eStorage) ||
-		    !MakeImage(flow_color, real.format, {std::max(real.extent.width / flow_divisor, 1u), std::max(real.extent.height / flow_divisor, 1u)}, read)) {
+		    !MakeImage(flow_color, real.format, {std::max(real.extent.width / flow_divisor, 1u), std::max(real.extent.height / flow_divisor, 1u)}, read | vk::ImageUsageFlagBits::eTransferSrc)) {
 			Report("image allocation failed; off\n");
 			failed = true;
 			return false;
@@ -798,13 +798,13 @@ struct Generator::Impl {
 		KYTY_FG_CHECK(b.fpCreateResource(&b, &resources.dilatedDepth, shared, &dilated_depth));
 		KYTY_FG_CHECK(b.fpCreateResource(&b, &resources.dilatedMotionVectors, shared, &dilated_motion));
 		KYTY_FG_CHECK(b.fpCreateResource(&b, &resources.reconstructedPrevNearestDepth, shared, &previous_depth));
-		if ((real.format == vk::Format::eA2B10G10R10UnormPack32 || real.format == vk::Format::eR8G8B8A8Unorm) &&
+		if (NativeUpscaler::FgHasHudless() && (real.format == vk::Format::eA2B10G10R10UnormPack32 || real.format == vk::Format::eR8G8B8A8Unorm) &&
 		    !MakeImage(Hudless(), real.format, real.extent,
 		               vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eSampled)) {
 			Report("HUD-less image unavailable\n");
 			DestroyImage(Hudless());
 		}
-		if (Hudless().image.image != nullptr && !MakeImage(PreviousHudless(), real.format, real.extent,
+		if (Dynamic() && Hudless().image.image != nullptr && !MakeImage(PreviousHudless(), real.format, real.extent,
 		    vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eSampled)) DestroyImage(PreviousHudless());
 		if (MvCheckWanted() && !MvCheckCreate(real.format, cap)) {
 			Report("motion-vector check unavailable (its resources could not be created)\n");
@@ -891,7 +891,13 @@ struct Generator::Impl {
 		const Target source = hudless_valid ? Target {Hudless().image.image, real.format, real.extent, real.usage, real.guides, real.linear} : real;
 		// Issue both downsampling blits from `source` back-to-back while it is hot in L2 cache.
 		Blit(command, source.image, real.extent, flow_color.image.image, {flow_color.info.extent.width, flow_color.info.extent.height});
-		if (mvc_ready) {
+		const bool chain_mvc = mvc_ready && flow_color.info.extent.width >= f.depth.width && flow_color.info.extent.height >= f.depth.height;
+		if (chain_mvc) {
+			Barrier(command, flow_color.image.image, L::eTransferDstOptimal, L::eTransferSrcOptimal, S::eTransfer, A::eTransferWrite,
+			        S::eTransfer, A::eTransferRead);
+			Blit(command, flow_color.image.image, {flow_color.info.extent.width, flow_color.info.extent.height},
+			     mvc_small[mvc_parity].image.image, {f.depth.width, f.depth.height});
+		} else if (mvc_ready) {
 			Blit(command, source.image, real.extent, mvc_small[mvc_parity].image.image, {f.depth.width, f.depth.height});
 		}
 		std::array<vk::ImageMemoryBarrier2, 7> post {};
@@ -903,8 +909,9 @@ struct Generator::Impl {
 		                                  mvc_run ? L::eGeneral : L::eShaderReadOnlyOptimal, S::eTransfer, A::eTransferWrite,
 		                                  S::eComputeShader, mvc_run ? (A::eShaderRead | A::eShaderWrite) : A::eShaderRead);
 		motion.layout = L::eShaderReadOnlyOptimal;
-		post[post_n++] = MakeImageBarrier(flow_color.image.image, L::eTransferDstOptimal, L::eShaderReadOnlyOptimal, S::eTransfer,
-		                                  A::eTransferWrite, S::eComputeShader, A::eShaderRead);
+		post[post_n++] = MakeImageBarrier(flow_color.image.image, chain_mvc ? L::eTransferSrcOptimal : L::eTransferDstOptimal,
+		                                  L::eShaderReadOnlyOptimal, S::eTransfer, chain_mvc ? A::eTransferRead : A::eTransferWrite,
+		                                  S::eComputeShader, A::eShaderRead);
 		flow_color.layout = L::eShaderReadOnlyOptimal;
 		if (hudless_valid) {
 			post[post_n++] = MakeImageBarrier(Hudless().image.image, L::eTransferSrcOptimal, L::eShaderReadOnlyOptimal, S::eTransfer,
@@ -1031,7 +1038,7 @@ struct Generator::Impl {
 	void CopyInputs(vk::CommandBuffer command, const Target& real, const NativeUpscaler::FgFrame& f) {
 		using S = vk::PipelineStageFlagBits2; using A = vk::AccessFlagBits2; using L = vk::ImageLayout;
 		hudless_previous_valid = hudless_valid;
-		hudless_index ^= 1u;
+		if (hudless_images[1].image.image != nullptr) hudless_index ^= 1u;
 		hudless_valid = false;
 		const bool want_hl   = f.hudless_ok && Hudless().image.image != nullptr;
 		const bool direct_hl = want_hl && f.hudless.width == real.extent.width && f.hudless.height == real.extent.height;
@@ -1095,7 +1102,13 @@ struct Generator::Impl {
 		const Target source = hudless_valid ? Target {Hudless().image.image, real.format, real.extent, Hudless().image.usage, real.guides, real.linear} : real;
 		// Issue both downsampling blits from `source` back-to-back while it stays hot in L2 cache.
 		Blit(command, source.image, real.extent, flow_color.image.image, {flow_color.info.extent.width, flow_color.info.extent.height});
-		if (mvc_ready) {
+		const bool chain_mvc = mvc_ready && flow_color.info.extent.width >= f.depth.width && flow_color.info.extent.height >= f.depth.height;
+		if (chain_mvc) {
+			Barrier(command, flow_color.image.image, L::eTransferDstOptimal, L::eTransferSrcOptimal, S::eTransfer, A::eTransferWrite,
+			        S::eTransfer, A::eTransferRead);
+			Blit(command, flow_color.image.image, {flow_color.info.extent.width, flow_color.info.extent.height},
+			     mvc_small[mvc_parity].image.image, {f.depth.width, f.depth.height});
+		} else if (mvc_ready) {
 			Blit(command, source.image, real.extent, mvc_small[mvc_parity].image.image, {f.depth.width, f.depth.height});
 		}
 		std::array<vk::ImageMemoryBarrier2, 7> post {};
@@ -1107,8 +1120,9 @@ struct Generator::Impl {
 		                                  mvc_run ? L::eGeneral : L::eShaderReadOnlyOptimal, S::eTransfer, A::eTransferWrite,
 		                                  S::eComputeShader, mvc_run ? (A::eShaderRead | A::eShaderWrite) : A::eShaderRead);
 		motion.layout = L::eShaderReadOnlyOptimal;
-		post[post_n++] = MakeImageBarrier(flow_color.image.image, L::eTransferDstOptimal, L::eShaderReadOnlyOptimal, S::eTransfer,
-		                                  A::eTransferWrite, S::eComputeShader, A::eShaderRead);
+		post[post_n++] = MakeImageBarrier(flow_color.image.image, chain_mvc ? L::eTransferSrcOptimal : L::eTransferDstOptimal,
+		                                  L::eShaderReadOnlyOptimal, S::eTransfer, chain_mvc ? A::eTransferRead : A::eTransferWrite,
+		                                  S::eComputeShader, A::eShaderRead);
 		flow_color.layout = L::eShaderReadOnlyOptimal;
 		if (hudless_valid) {
 			post[post_n++] = MakeImageBarrier(Hudless().image.image, L::eTransferSrcOptimal, L::eShaderReadOnlyOptimal, S::eTransfer,

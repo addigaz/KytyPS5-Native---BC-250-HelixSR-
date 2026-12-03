@@ -78,7 +78,7 @@ def report():
         def param(name):
             try: return Path('/sys/module/amdgpu/parameters', name).read_text().strip()
             except OSError: return ''
-        data['notes'].append('PRT remainder support: ' + ('available (not used by Beta 12 defaults)' if param('bc250_prt_remainder') in ('Y','1') else 'not detected; retaining pre-split workaround'))
+        data['notes'].append('PRT remainder support: ' + ('available (not used by Beta 13 defaults)' if param('bc250_prt_remainder') in ('Y','1') else 'not detected; retaining pre-split workaround'))
         for name, recommended in (('bc250_fault_prefault','16'), ('bc250_gfx_queues','2'), ('bc250_tlb_flush_type','0')):
             value=param(name)
             if value:
@@ -89,8 +89,8 @@ def report():
             if Path('/sys/module/zswap/parameters/enabled').read_text().strip() in ('Y','1'):
                 shrinker=Path('/sys/module/zswap/parameters/shrinker_enabled').read_text().strip()
                 data['notes'].append('zswap shrinker: '+shrinker)
-                if shrinker in ('Y','1'):
-                    data['warnings'].append('zswap shrinker may write cold pages to disk; optional --install-helper --disable-zswap-shrinker (system-wide policy).')
+                if shrinker in ('N','0'):
+                    data['warnings'].append('zswap shrinker is disabled (N), trapping compressed pages in RAM and risking OOM kills with Helix + FrameGen on 16 GB BC-250; set zswap.shrinker_enabled=1.')
         except OSError: pass
         governors = ('cyan-skillfish-governor-smu', 'cyan-skillfish-governor', 'cyan-skillfish-governor-tt', 'oberon-governor')
         try:

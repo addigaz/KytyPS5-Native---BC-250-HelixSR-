@@ -583,14 +583,20 @@ esac
 if [[ "$launch_game" == 1 && -n "${KYTYPS5_LABWC_CONFIG:-}" ]]; then
     "$bundle_root/bin/python3" -I "$bundle_root/session-hdr.py" "$session_hdr"
 fi
-# Desktop: preserve the caller's environment, stdout and lifetime with a transient scope.
-# Dedicated Gaming Mode already runs in a system service with MemorySwapMax=0.
-# If a user manager is unavailable, do not refuse to launch. Never retry a failed game.
-if [[ "$launch_game" == 1 && "${KYTYPS5_SWAP:-0}" != 1 && "${PS5_MINIMAL_SESSION:-0}" != 1 ]] &&
+# Warn if host zswap.shrinker_enabled=N: on 16 GB unified BC-250 it traps swapped pages in RAM instead of
+# spilling cold pages to disk swap, causing OOM kills when Helix + FrameGen run alongside ~13-14 GiB GTT.
+if [[ "$launch_game" == 1 && -r /sys/module/zswap/parameters/enabled && -r /sys/module/zswap/parameters/shrinker_enabled ]]; then
+    if [[ "$(cat /sys/module/zswap/parameters/enabled 2>/dev/null || true)" == Y ]] &&
+       [[ "$(cat /sys/module/zswap/parameters/shrinker_enabled 2>/dev/null || true)" == N ]]; then
+        echo '[Kyty launcher] Warning: host zswap.shrinker_enabled=N traps swapped pages in RAM and can OOM-kill Helix/FrameGen on 16 GB BC-250; set zswap.shrinker_enabled=1.' >&2
+    fi
+fi
+# Allow swap by default on 16 GB BC-250 so cold host/desktop pages can swap out under heavy GTT pressure.
+# Set KYTYPS5_NO_SWAP=1 to explicitly opt into a MemorySwapMax=0 transient scope.
+if [[ "$launch_game" == 1 && "${KYTYPS5_NO_SWAP:-0}" == 1 && "${PS5_MINIMAL_SESSION:-0}" != 1 ]] &&
    command -v systemd-run >/dev/null && [[ -r /sys/fs/cgroup/cgroup.controllers ]]; then
     if systemd-run --user --scope --quiet -p MemorySwapMax=0 /bin/sh -c 'p=$(cut -d: -f3 /proc/self/cgroup); test "$(cat "/sys/fs/cgroup$p/memory.swap.max" 2>/dev/null)" = 0' >/dev/null 2>&1; then
         exec systemd-run --user --scope --quiet -p MemorySwapMax=0 -- "$selected" "$@"
     fi
-    echo '[Kyty launcher] User swap-limited scope unavailable; launching normally.' >&2
 fi
 exec "$selected" "$@"

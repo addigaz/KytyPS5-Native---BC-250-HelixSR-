@@ -734,6 +734,7 @@ bool EnsureControl() {
 	return true;
 }
 
+bool GameHistoryMaskWanted();
 bool InitDevice(const Snapshot& s) {
 	if (g_dev.ok) {
 		return true;
@@ -762,11 +763,16 @@ bool InitDevice(const Snapshot& s) {
 		}
 		auto& r  = g_dev.region[i];
 		if (mask) {
-			r.w      = std::max<uint32_t>({s.res[kColor].t.Width5() + 1u, std::min<uint32_t>(out_w, 8192), 3840u});
-			r.h      = std::max<uint32_t>({s.res[kColor].t.Height5() + 1u, std::min<uint32_t>(out_h, 8192), 2160u});
-			if (fixed) {
-				r.w = level.first;
-				r.h = level.second;
+			if (i == kReactive && GameHistoryMaskWanted()) {
+				r.w = std::max<uint32_t>({s.res[kColor].t.Width5() + 1u, std::min<uint32_t>(out_w, 8192), 3840u});
+				r.h = std::max<uint32_t>({s.res[kColor].t.Height5() + 1u, std::min<uint32_t>(out_h, 8192), 2160u});
+				if (fixed) {
+					r.w = level.first;
+					r.h = level.second;
+				}
+			} else {
+				r.w = 1;
+				r.h = 1;
 			}
 			r.format = 1; // 8_UNORM
 			r.bpp    = 1;
@@ -1356,7 +1362,7 @@ bool FgInit(uint32_t render_w, uint32_t render_h, uint32_t out_w, uint32_t out_h
 	g_fg.plane_bytes = (static_cast<uint64_t>(g_fg.pitch) * g_fg.cap_h * 4u + 0xffffu) & ~0xffffull;
 	// The HUD-less slots (titles whose profile names their UI composite): output-sized, 4 bytes a pixel, pitch = width.
 	// Planes per set: depth and motion; with a calibration also the colour input's and the output's luminance.
-	g_fg.planes   = Prof().taa_calibrate ? 4u : 2u;
+	g_fg.planes   = Calibrating() ? 4u : 2u;
 	g_fg.hl_base  = g_fg.plane_bytes * g_fg.planes * kFgSets;
 	g_fg.hl_bytes = 0;
 	if (Prof().taa_hl_hash != 0) {
@@ -5080,10 +5086,12 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 			const uint64_t t = kTables + (slot * kTablesPerSlot + table++) * 64u;
 			if ((i == kDepth || i == kMotion || i == kReactive) && s->res[i].present && s->res[i].t.Base40() == g_dev.hlx[i].Base40()) continue; // (early guides)
 			if (synthetic_mask(i)) { // cleared once per extent: HLX never writes to its mask inputs
-				const uint64_t want_dims = (static_cast<uint64_t>(s->dims[kColor][0]) << 32u) | s->dims[kColor][1];
+				const uint32_t cw = g_dev.region[i].w <= 1u ? 1u : s->dims[kColor][0];
+				const uint32_t ch = g_dev.region[i].h <= 1u ? 1u : s->dims[kColor][1];
+				const uint64_t want_dims = (static_cast<uint64_t>(cw) << 32u) | ch;
 				if (g_dev.cleared_dims[i] != want_dims) {
 					WriteCopyTable(t, g_dev.hlx[i], g_dev.hlx[i]);
-					EmitDispatch(out->before, kCodeClear1, t, g_dev.region[i], s->dims[kColor][0], s->dims[kColor][1], compute_ring);
+					EmitDispatch(out->before, kCodeClear1, t, g_dev.region[i], cw, ch, compute_ring);
 					g_dev.cleared_dims[i] = want_dims;
 				}
 				continue;
@@ -5454,6 +5462,9 @@ bool CompositeDrawCount(uint32_t count) {
 
 FrameGenMode FrameGen() {
 	return static_cast<FrameGenMode>(g_framegen.load());
+}
+bool FgHasHudless() {
+	return Prof().taa_hl_hash != 0;
 }
 uint32_t FgDepthFlags() {
 	const TitleProfile& P = Prof();
@@ -5921,6 +5932,9 @@ std::string Status() {
 void GpuComplete(uint64_t, bool) {}
 FrameGenMode FrameGen() {
 	return FrameGenMode::Off;
+}
+bool FgHasHudless() {
+	return false;
 }
 uint32_t FgDepthFlags() {
 	return 1u;

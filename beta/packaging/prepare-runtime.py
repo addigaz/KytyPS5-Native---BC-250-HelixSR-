@@ -15,7 +15,10 @@ def sync_bundled_directory(source, target):
         fcntl.flock(f,fcntl.LOCK_EX)
         if target.is_dir() and not target.is_symlink() and not stamp.exists():
             return  # user-owned directory
-        if target.is_dir() and not target.is_symlink() and stamp.exists() and stamp.read_text().strip()==version:
+        tag = version
+        if (source / 'hlx_server.exe.so').is_file():
+            tag = version + ':' + hashlib.sha256((source / 'hlx_server.exe.so').read_bytes()).hexdigest()[:16]
+        if target.is_dir() and not target.is_symlink() and stamp.exists() and stamp.read_text().strip()==tag:
             return
         with tempfile.TemporaryDirectory(dir=target.parent) as temp:
             staged=Path(temp)/target.name
@@ -29,7 +32,7 @@ def sync_bundled_directory(source, target):
                     old.rename(target)
                     raise
             else:staged.rename(target)
-        stamp.write_text(version+'\n')
+        stamp.write_text(tag+'\n')
 
 def initialize():
     root = data / 'runtime'
@@ -71,6 +74,7 @@ def initialize():
 
 HELIX_RELEASE = 'HelixSR-3.4.1'
 HELIX_MEMBERS = {'HLX-FSR4/amd_fidelityfx_upscaler_dx12.dll': 'dlls/hlx/amd_fidelityfx_upscaler_dx12.dll',
+                 'helixsr-scaler/OptiScaler/custom/HLX FSR 4/ffx_vk/amd_fidelityfx_upscaler_vk.dll': 'dlls/hlx/amd_fidelityfx_upscaler_vk.dll',
                  'HLX-FSR4/HLX-FSR4-built.txt': 'dlls/hlx/HLX-FSR4-built.txt',
                  'LICENSE': 'HelixSR-LICENSE', 'SOURCE.md': 'HelixSR-SOURCE.md',
                  'THIRD_PARTY_NOTICES.md': 'HelixSR-THIRD_PARTY_NOTICES.md'}
@@ -84,10 +88,18 @@ def install_hlx_fsr4():
     stamp = up / 'dlls/hlx/.from-bundled-release'
     tag = HELIX_RELEASE
     dll = up / 'dlls/hlx/amd_fidelityfx_upscaler_dx12.dll'
+    vk_dll = up / 'dlls/hlx/amd_fidelityfx_upscaler_vk.dll'
     with (up / '.install-hlx.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if dll.is_file() and not stamp.is_file(): return  # Keep a user import.
-        if dll.is_file() and stamp.read_text().strip() == tag: return
+        if dll.is_file() and not stamp.is_file():
+            if not vk_dll.is_file():
+                with zipfile.ZipFile(archive) as z, tempfile.TemporaryDirectory(dir=up) as tmp:
+                    staged = Path(tmp) / vk_dll.name
+                    with z.open(f'{HELIX_RELEASE}/helixsr-scaler/OptiScaler/custom/HLX FSR 4/ffx_vk/amd_fidelityfx_upscaler_vk.dll') as src, staged.open('wb') as out:
+                        shutil.copyfileobj(src, out)
+                    staged.replace(vk_dll)
+            return  # Keep a user import.
+        if dll.is_file() and vk_dll.is_file() and stamp.read_text().strip() == tag: return
         with zipfile.ZipFile(archive) as z, tempfile.TemporaryDirectory(dir=up) as tmp:
             for member, dest in HELIX_MEMBERS.items():
                 staged = Path(tmp) / Path(dest).name

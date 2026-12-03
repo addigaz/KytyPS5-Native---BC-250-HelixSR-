@@ -10,7 +10,8 @@ p = argparse.ArgumentParser(description=__doc__)
 p.add_argument('action', choices=['--install-helper','--install-gaming-mode','--uninstall-system']) if False else None
 p.add_argument('--install-helper', action='store_true')
 p.add_argument('--disable-zswap-shrinker', action='store_true', help='Opt in to the system-wide zswap shrinker setting; restored on uninstall')
-p.add_argument('--allow-session-swap', action='store_true', help='Allow swapping in the dedicated Gamescope session')
+p.add_argument('--allow-session-swap', action='store_true', help='Allow swapping in the dedicated Gamescope session (default in Beta 13)')
+p.add_argument('--disable-session-swap', action='store_true', help='Opt in to MemorySwapMax=0 in the dedicated Gamescope session')
 p.add_argument('--install-gaming-mode', action='store_true')
 p.add_argument('--uninstall-system', action='store_true')
 p.add_argument('--payload', type=Path)
@@ -79,7 +80,7 @@ def generated_files():
                 text = text.replace('    run("/usr/lib/steamos/steam-set-session", "plasma.desktop")', '    if Path("/usr/lib/steamos/steam-set-session").is_file():\n        run("/usr/lib/steamos/steam-set-session", "plasma.desktop")')
             if f.name == 'ps5-minimal.pam' and not Path('/etc/pam.d/system-local-login').exists():
                 text = text.replace('system-local-login', 'system-auth')
-            if f.name == 'ps5-minimal-session.service' and not a.allow_session_swap:
+            if f.name == 'ps5-minimal-session.service' and a.disable_session_swap and not a.allow_session_swap:
                 text = text.replace('[Service]\n', '[Service]\nMemorySwapMax=0\n',1)
             if f.name.endswith(('.service','.timer','.target')):
                 target = Path('/etc/systemd/system') / f.name

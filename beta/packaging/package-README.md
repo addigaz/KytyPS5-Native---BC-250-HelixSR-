@@ -1,3 +1,32 @@
+# KytyPS5 BC-250 Beta 13 — Pure-Vulkan Helix + Zero-Quality-Loss Memory & FrameGen Optimizations
+
+Built directly on Beta 12 (retaining all Neon PM4, fast KYL4/Zstd archive reader, safe-launch, persistent menu settings, unmap batching, and calibrated title profiles) with pure-Vulkan Helix upscaling, zero-quality-loss GPU/RAM reductions, and fixed swap/zswap policy for 16 GB unified BC-250 systems.
+
+## What's new in Beta 13
+
+### Pure-Vulkan Helix upscaler helper (`hlx_server.exe.so`)
+- **Unified Pure-Vulkan backend with automatic lazy D3D12 fallback** (zero link-time D3D12/DXGI dependency):
+  - **HLX FSR 4**: runs `amd_fidelityfx_upscaler_vk.dll` (extracted automatically from bundled `HelixSR-3.4.1.zip`) on a single `winevulkan.dll` `VkDevice` with direct host RADV `OPAQUE_FD` export (bit-exact `AMDGPU_GEM_METADATA`), async compute queue (`family=1`), pre-warming right after `LayoutReply`, and optional `1x1` dummy masks omitted. Saves **~67 MiB GTT** and cuts standalone FSR 4 GPU time by **~28%** (`3.91 ms` vs `5.42 ms`).
+  - **HLX DLSS Model E (`helixsr.dll`)**: runs natively via `NVSDK_NGX_VULKAN_*` when `helixsr.dll` contains Vulkan SPIR-V kernels (`HelixSR_VulkanReady() != 0`), saving **~61 MiB GPU memory** with zero DXVK/vkd3d-proton overhead; automatically falls back to lazy-loaded D3D12 if a user's `helixsr.dll` was built without `--vulkan` or `KYTYPS5_HLX_BACKEND=d3d12` is set.
+  - Queue override available via `KYTYPS5_HLX_QUEUE=direct|compute` (defaults to `compute` for FSR 4, `direct` for DLSS Model E).
+- Helper sync in `prepare-runtime.py` hashes `hlx_server.exe.so` and automatically extracts `amd_fidelityfx_upscaler_vk.dll` on upgrade.
+
+### Zero-quality-loss Emulator RAM & GPU optimizations
+- **Frame Generation guide & HUD-less memory cuts**:
+  - `Hudless()` gated on `NativeUpscaler::FgHasHudless()` (**-63.3 MiB** on non-HUD-less titles like Ghost of Yotei).
+  - `PreviousHudless()` gated on `Dynamic()` mode (**-31.6 MiB** on 4K fixed 2x Demon's Souls, **-8 to -14 MiB** on fixed 2x GTA VI).
+  - Decoupled `kFgHudlessSets = 3` from `kFgSets = 6` in the compatibility upscaler route (**-95.0 MiB** on Demon's Souls).
+  - Consolidated Neon core allocates 4 FG guide planes only while `Calibrating()` is active (**-96 MiB GTT** on pre-calibrated GTA VI).
+- **Synthetic TAA masks shrunk to `1x1` cleared once** (while preserving GTA VI's full-res same-frame `KYTY_GTA_TAA_MASK=1` history mask): saves **10.5 MiB** + eliminates per-frame full-res compute clears on Demon's Souls and saves **2.6-8 MiB** on GTA VI.
+- **Chained `flow_color -> mvc_small` blit** (4x less read bandwidth) and skipped reset-frame MV check passes when `!prev_valid`.
+- **Gamescope WSI env scrubbed** in `SpawnHlxServer()` so Wine helpers never load Gamescope WSI.
+
+### Swap & zswap policy fixes for 16 GB BC-250
+- Desktop launches and minimal Gamescope session no longer impose `MemorySwapMax=0` by default (opt-in via `KYTYPS5_NO_SWAP=1` / `--disable-session-swap`).
+- `--doctor` and launch selector now recommend `zswap.shrinker_enabled=1` and warn when `zswap.shrinker_enabled=N` (which traps cold swapped desktop pages in RAM and triggers OOM kills on 13.5-14.2 GiB GTT titles like Astro Bot, Ghost of Yotei, and Demon's Souls, while providing zero benefit on GTA VI).
+
+---
+
 # KytyPS5 BC-250 Beta 12 — Neon consolidated
 
 A community beta based on Superkeka's KytyPS5-Native, retaining the Neon renderer and selected MastaG BC-250 improvements. The tested game configuration favors stability and frame pacing, not enabling every experimental GPU flag.
