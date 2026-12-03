@@ -482,6 +482,9 @@ fi
 export KYTY_HLX_HOME="$beta_data/upscalers"
 export KYTY_HLX_PROTON="${KYTY_HLX_PROTON:-$KYTY_HLX_HOME/proton}"
 requested_upscaler="${KYTY_UPSCALER:-game}"
+if [[ "$up_kind" == hlx_* && -z "${KYTY_UPSCALER:-}" ]]; then
+    echo "[Kyty launcher] Reconstruction requested: $up_kind. Effective: game-native. The selected title or renderer does not expose a compatible HLX route." >&2
+fi
 hlx_fsr4_dll="$KYTY_HLX_HOME/dlls/hlx/amd_fidelityfx_upscaler_dx12.dll"
 hlx_fsr4_vk="$KYTY_HLX_HOME/dlls/hlx/amd_fidelityfx_upscaler_vk.dll"
 hlx_dlss_dll="$KYTY_HLX_HOME/dlls/hlx-dlss/helixsr.dll"
