@@ -30,6 +30,7 @@ public sealed class ZArchive : IDisposable
     private const uint FileFlag = 0x80000000;
     private const uint NameOffsetMask = 0x7FFFFFFF;
     private const int CacheBlocks = 64;
+    private const ulong MaxArchiveIndexBytes = 64 * 1024 * 1024;
 
     public const int InvalidNode = -1;
 
@@ -142,8 +143,10 @@ public sealed class ZArchive : IDisposable
         var (recordsOffset, recordsSize) = sections[1];
         var (namesOffset, namesSize) = sections[2];
         var (treeOffset, treeSize) = sections[3];
-        if (recordsSize == 0 || recordsSize % OffsetRecordBytes != 0 || recordsSize > uint.MaxValue ||
-            namesSize > int.MaxValue || treeSize == 0 || treeSize % NodeBytes != 0 || treeSize > int.MaxValue)
+        if (recordsSize == 0 || recordsSize % OffsetRecordBytes != 0 || recordsSize > MaxArchiveIndexBytes ||
+            namesSize > MaxArchiveIndexBytes || treeSize > MaxArchiveIndexBytes ||
+            treeSize == 0 || treeSize % NodeBytes != 0 ||
+            recordsSize + namesSize + treeSize > MaxArchiveIndexBytes)
         {
             return null;
         }

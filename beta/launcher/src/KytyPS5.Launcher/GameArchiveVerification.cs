@@ -104,7 +104,7 @@ internal static class GameArchiveVerification
         var namesOffset = (ulong)output.Position;
         var names = new MemoryStream();
         uint Name(string name) { var offset = (uint)names.Position; var bytes = Encoding.UTF8.GetBytes(name); names.WriteByte((byte)bytes.Length); names.Write(bytes); return offset; }
-        var rootName = Name(""); var ebootName = Name("eboot.bin"); var sysName = Name("sce_sys"); var paramName = Name("param.json"); var iconName = Name("icon0.png");
+        const uint rootName = 0x7FFFFFFF; var ebootName = Name("eboot.bin"); var sysName = Name("sce_sys"); var paramName = Name("param.json"); var iconName = Name("icon0.png");
         var folderName = Name("Game folder");
         output.Write(names.ToArray());
         var treeOffset = (ulong)output.Position;
@@ -118,6 +118,7 @@ internal static class GameArchiveVerification
         var total = (ulong)output.Position + 144;
         U64(0); U64((ulong)compressed.Length); U64(recordsOffset); U64(40);
         U64(namesOffset); U64((ulong)names.Length); U64(treeOffset); U64(treeSize);
-        output.Write(new byte[64]); U64(total); U32(lz4 ? 0x4B594C34u : 0x61BF3A01u); U32(0x169F52D6);
+        U64(total - 144); U64(0); U64(total - 144); U64(0);
+        output.Write(new byte[32]); U64(total); U32(lz4 ? 0x4B594C34u : 0x61BF3A01u); U32(0x169F52D6);
     }
 }

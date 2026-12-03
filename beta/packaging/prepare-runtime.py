@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Create only beta-owned writable state; rebind exact-SHA manual profiles on this host."""
-import fcntl, hashlib, json, os, re, shutil, sys, tempfile, zipfile
+import fcntl, hashlib, json, os, re, shutil, struct, sys, tempfile, zipfile
 from pathlib import Path
 
 bundle = Path(os.environ['KYTYPS5_BUNDLE_ROOT'])
@@ -274,12 +274,17 @@ def archive_codec(game_arg):
         with path.open('rb') as f:
             length = f.seek(0, 2)
             if length <= 144: raise ValueError('incomplete ZArchive footer')
-            f.seek(-16, 2)
-            footer = f.read(16)
+            f.seek(-144, 2)
+            footer = f.read(144)
         codecs = {bytes.fromhex('4b594c34169f52d6'): 'kyl4', bytes.fromhex('61bf3a01169f52d6'): 'zstd'}
-        codec = codecs.get(footer[8:])
-        if int.from_bytes(footer[:8], 'big') != length or codec is None:
+        codec = codecs.get(footer[-8:])
+        if int.from_bytes(footer[-16:-8], 'big') != length or codec is None:
             raise ValueError('unsupported or damaged ZArchive footer')
+        sections = list(struct.iter_unpack('>QQ', footer[:96]))
+        if any(offset > length - 144 or size > length - 144 - offset for offset, size in sections):
+            raise ValueError('archive index sections exceed the file bounds')
+        if sum(size for _, size in sections[1:4]) > 64 * 1024 * 1024:
+            raise ValueError('archive metadata index exceeds 64 MiB')
         if suffix == '.lz4' and codec != 'kyl4':
             raise ValueError('.lz4 requires a KYL4 archive; rename a standard ZArchive to .zar')
         print(codec)
