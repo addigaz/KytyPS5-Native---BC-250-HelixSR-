@@ -244,6 +244,32 @@ internal static class Verification
                   gfxEnvPath == GameGraphicsSettings.ConfigPath(game.TitleId, eboot),
                 "Launcher exports shared KYTYPS5_GRAPHICS_SETTINGS path per game");
 
+            // Close-on-launch handoff verification (request + exit result round-trip)
+            var handoffDir = Path.Combine(root, "handoff");
+            LauncherHandoff.WriteRequest(handoffDir, new HandoffRequest
+            {
+                Exe = gfxCmd.Exe,
+                Args = ["--game", eboot],
+                Env = new Dictionary<string, string> { ["KYTY_TEST"] = "val with 'quotes' & spaces" },
+                LogFile = Path.Combine(root, "logs", "session.log"),
+                GameName = game.Name,
+                TitleId = game.TitleId,
+                Activity = "Mission 1",
+            });
+            using (var hdoc = JsonDocument.Parse(File.ReadAllBytes(LauncherHandoff.RequestPath(handoffDir))))
+            {
+                Check(hdoc.RootElement.GetProperty("exe").GetString() == gfxCmd.Exe &&
+                      hdoc.RootElement.GetProperty("args")[1].GetString() == eboot &&
+                      hdoc.RootElement.GetProperty("env").GetProperty("KYTY_TEST").GetString() == "val with 'quotes' & spaces",
+                    "Close-on-launch handoff serializes command, args with spaces, and environment safely");
+            }
+            File.WriteAllText(LauncherHandoff.ResultPath(handoffDir),
+                """{"exit_code":78,"game_name":"Test Game","title_id":"PPSA26344","activity":"Mission 1","log_file":"/tmp/test.log"}""");
+            var consumed = LauncherHandoff.TryConsumeResult(handoffDir);
+            Check(consumed is { ExitCode: 78, Activity: "Mission 1", LogFile: "/tmp/test.log" } &&
+                  !File.Exists(LauncherHandoff.ResultPath(handoffDir)),
+                "Close-on-launch handoff result is consumed once on GUI relaunch");
+
             Console.WriteLine($"{passed} checks passed; {KytyBridge.Options.Count} native settings retained."); return 0;
         }
         catch (Exception e) { Console.Error.WriteLine(e); return 1; }

@@ -142,4 +142,109 @@ PY
 esac
 "$bundle_root/bin/python3" "$bundle_root/prepare-runtime.py" --init
 if [[ "${1:-}" == --runtime ]]; then shift; exec "$bundle_root/runtime-selector.sh" "$@"; fi
-exec "$bundle_root/runtime/run-elf" "$bundle_root/dotnet/dotnet" "$bundle_root/launcher/KytyPS5.dll" "$@"
+
+# One-shot CLI queries, UI smoke tests, or explicit opt-out run the launcher directly without handoff.
+direct_gui=0
+if [[ "${KYTYPS5_KEEP_GUI_OPEN:-0}" == "1" || -n "${KYTYPS5_UI_SMOKE_DIR:-}" || -n "${KYTYPS5_POINTER_TEST_DIR:-}" ]]; then
+    direct_gui=1
+else
+    for arg in "$@"; do
+        case "$arg" in
+            --list-games|--inspect-launch|--audio-output-check|--audio-device-probe|--prepare-music)
+                direct_gui=1; break ;;
+        esac
+    done
+fi
+if [[ "$direct_gui" == "1" ]]; then
+    exec "$bundle_root/runtime/run-elf" "$bundle_root/dotnet/dotnet" "$bundle_root/launcher/KytyPS5.dll" "$@"
+fi
+
+# Close-on-launch handoff: the Avalonia/.NET GUI writes handoff.json and exits before a game starts
+# (freeing ~250 MiB RAM + pinned GPU GTT on BC-250). AppRun stays alive as a ~3 MiB shell supervisor
+# (preserving Gamescope / Gaming Mode), runs the game directly, and reopens the GUI when the game exits.
+handoff_dir="$(mktemp -d "${TMPDIR:-/tmp}/kyty-handoff.XXXXXXXX")"
+child_pid=
+cleanup_handoff() {
+    if [[ -n "${child_pid:-}" ]] && kill -0 "$child_pid" 2>/dev/null; then
+        kill -TERM "$child_pid" 2>/dev/null || true
+        wait "$child_pid" 2>/dev/null || true
+    fi
+    rm -rf -- "$handoff_dir"
+}
+trap cleanup_handoff EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+while true; do
+    rm -f -- "$handoff_dir/handoff.json" "$handoff_dir/launch.sh" "$handoff_dir/meta.json"
+    gui_rc=0
+    KYTYPS5_HANDOFF_DIR="$handoff_dir" \
+        "$bundle_root/runtime/run-elf" "$bundle_root/dotnet/dotnet" "$bundle_root/launcher/KytyPS5.dll" "$@" &
+    child_pid=$!
+    wait "$child_pid" || gui_rc=$?
+    child_pid=
+
+    if [[ ! -f "$handoff_dir/handoff.json" ]]; then
+        exit "$gui_rc"
+    fi
+
+    log_file="$("$bundle_root/bin/python3" -I - "$handoff_dir" <<'PY'
+import json, os, re, shlex, sys
+from pathlib import Path
+
+d = Path(sys.argv[1])
+req_path = d / 'handoff.json'
+req = json.loads(req_path.read_text(encoding='utf-8'))
+req_path.unlink(missing_ok=True)
+
+log_file = req.get('log_file') or str(d / 'game.log')
+Path(log_file).parent.mkdir(parents=True, exist_ok=True)
+
+lines = ['#!/usr/bin/env bash', 'set -euo pipefail', 'unset KYTYPS5_HANDOFF_DIR']
+for k, v in (req.get('env') or {}).items():
+    if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', k):
+        lines.append(f'export {k}={shlex.quote(str(v))}')
+cmd = [str(req['exe'])] + [str(a) for a in (req.get('args') or [])]
+lines.append('exec ' + ' '.join(shlex.quote(c) for c in cmd))
+
+launch = d / 'launch.sh'
+launch.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+os.chmod(launch, 0o700)
+
+meta = {
+    'game_name': req.get('game_name', ''),
+    'title_id': req.get('title_id', ''),
+    'activity': req.get('activity'),
+    'log_file': log_file,
+}
+(d / 'meta.json').write_text(json.dumps(meta), encoding='utf-8')
+print(log_file)
+PY
+    )" || {
+        echo '[KytyPS5] Invalid launcher handoff request; reopening launcher.' >&2
+        continue
+    }
+
+    game_rc=0
+    "$handoff_dir/launch.sh" >"$log_file" 2>&1 &
+    child_pid=$!
+    wait "$child_pid" || game_rc=$?
+    child_pid=
+
+    if [[ -n "${KYTYPS5_LABWC_CONFIG:-}" ]]; then
+        "$bundle_root/bin/python3" -I "$bundle_root/session-hdr.py" off || true
+    fi
+
+    "$bundle_root/bin/python3" -I - "$handoff_dir" "$game_rc" <<'PY'
+import json, sys
+from pathlib import Path
+
+d = Path(sys.argv[1])
+rc = int(sys.argv[2])
+meta = json.loads((d / 'meta.json').read_text(encoding='utf-8'))
+meta['exit_code'] = rc
+tmp = d / 'result.json.new'
+tmp.write_text(json.dumps(meta) + '\n', encoding='utf-8')
+tmp.replace(d / 'result.json')
+PY
+done

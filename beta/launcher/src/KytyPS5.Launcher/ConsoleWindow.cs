@@ -98,6 +98,14 @@ internal sealed partial class ConsoleWindow : Window
         {
             _inputTimer.Start(); await ReloadLibrary(); ApplyTheme(); _libraryLoaded = true;
             if (Environment.GetEnvironmentVariable("PS5_MINIMAL_SESSION") == "1") Activate();
+            if (LauncherHandoff.TryConsumeResult(LauncherHandoff.HandoffDir) is { } handoffResult)
+            {
+                if (!string.IsNullOrEmpty(handoffResult.LogFile)) _logFile = handoffResult.LogFile;
+                if (handoffResult.Activity is not null && handoffResult.ExitCode == 78)
+                    Message("Could not launch activity", "The selected legacy backend cannot launch activities. Use a current native or upscaler backend.");
+                else if (handoffResult.ExitCode != 0)
+                    Message("Game session ended", $"{handoffResult.GameName} exited with code {handoffResult.ExitCode}.\nSession log: {handoffResult.LogFile}");
+            }
             if (Environment.GetEnvironmentVariable("KYTYPS5_UI_SMOKE_DIR") is { } directory) await RunUiSmoke(directory);
             else if (Environment.GetEnvironmentVariable("KYTYPS5_POINTER_TEST_DIR") is { } pointerDirectory) await PreparePointerVerification(pointerDirectory);
         };
@@ -397,19 +405,45 @@ internal sealed partial class ConsoleWindow : Window
         try
         {
             var command = KytyBridge.Build(game.Path, game.TitleId, activity);
+            _preferences.LastGame = game.Path;
+            _preferences.Save();
             _audio.Sounds.Request(UiSound.Launch);
             await _audio.SuspendForGameAsync();
             if (_closing) return;
-            var info = new ProcessStartInfo(command.Exe) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
-            foreach (var argument in command.Arguments) info.ArgumentList.Add(argument);
-            foreach (var (key, value) in command.Environment) info.Environment[key] = value;
-            // Match the existing isolated frontend's runtime environment for the validated selector.
             var user = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            info.Environment["XDG_CONFIG_HOME"] = System.IO.Path.Combine(user, ".config/kyty-sharp-frontend/xdg");
-            info.Environment["XDG_DATA_HOME"] = System.IO.Path.Combine(user, ".local/share/kyty-sharp-frontend");
+            var env = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var (key, value) in command.Environment)
+                if (value is not null) env[key] = value;
+            // Match the existing isolated frontend's runtime environment for the validated selector.
+            env["XDG_CONFIG_HOME"] = System.IO.Path.Combine(user, ".config/kyty-sharp-frontend/xdg");
+            env["XDG_DATA_HOME"] = System.IO.Path.Combine(user, ".local/share/kyty-sharp-frontend");
             var logDir = System.IO.Path.Combine(Preferences.Root, "logs"); Directory.CreateDirectory(logDir);
             _logFile = System.IO.Path.Combine(logDir, $"{game.TitleId}-{DateTime.Now:yyyyMMdd-HHmmss}.log");
             _logLines.Clear();
+
+            // Close-on-launch handoff: exit the Avalonia/.NET GUI cleanly so ~250 MiB RAM + pinned GPU GTT
+            // are completely released before the emulator starts; AppRun runs the game and reopens the GUI on exit.
+            if (LauncherHandoff.Enabled && LauncherHandoff.HandoffDir is { } handoffDir)
+            {
+                LauncherHandoff.WriteRequest(handoffDir, new HandoffRequest
+                {
+                    Exe = command.Exe,
+                    Args = [.. command.Arguments],
+                    Env = env,
+                    LogFile = _logFile,
+                    GameName = game.Name,
+                    TitleId = game.TitleId,
+                    Activity = activity,
+                });
+                _launching = false;
+                _closing = true;
+                Close();
+                return;
+            }
+
+            var info = new ProcessStartInfo(command.Exe) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
+            foreach (var argument in command.Arguments) info.ArgumentList.Add(argument);
+            foreach (var (key, value) in env) info.Environment[key] = value;
             var process = new Process { StartInfo = info };
             _gameProcess = process;
             // Stream to disk without accumulating a session-sized log in memory.
