@@ -1,340 +1,541 @@
-# KytyPS5-Native BC-250 — plug-and-play beta
+# KytyPS5 Native BC-250 0.1.0
 
-A ready-to-play package of this community **GitHub fork of [Superkeka's KytyPS5-Native](https://github.com/superkeka/KytyPS5-Native)** (not a separate emulator, not an official Sony project) for the
-**AMD BC-250** on **SteamOS** and **CachyOS** (Bazzite and other Arch/Fedora systems are supported by the setup but
-less tested). Download one file, prepare your system once, add **your own games**, and play. Every fix, per-game
-setting, cheat list and upscaler this fork uses is already inside the package.
-
-The only things you provide:
-
-- **Your games** (PS5 games you own, as extracted folders or `.zar` archives).
-- **Optionally, your Lossless Scaling** (from Steam), only if you want Lossless Scaling frame generation. Everything
-  else, including HLX FSR 4 upscaling and native FSR 3 frame generation, works without it.
+A community fork of **[Superkeka's KytyPS5-Native](https://github.com/superkeka/KytyPS5-Native)**, building on the original Kyty emulator, [MastaG's BC-250 work](https://github.com/MastaG/KytyPS5-Native), and [Lonewolf's HelixSR](https://github.com/lonewolf0622/HelixSR). Version 0.1.0 brings together our consolidated native renderer, controller-first launcher, direct archive playback, selectable performance strategies, optional Vulkan-first reconstruction, native frame generation and portable packaging. The validated target is **CachyOS on AMD BC-250 (GFX1013, x86-64-v3)**.
 
 > [!IMPORTANT]
-> Unaffiliated with Sony Interactive Entertainment or PlayStation. No games, firmware, keys or saves are included.
-> Use only game files you obtained legally.
+> This is a community project, not an official Sony or PlayStation product and not a separate reimplementation of Kyty. No games, console firmware, keys, saves, proprietary neural models or commercial Lossless Scaling DLLs are supplied. Use legally obtained game data. Hardware and title compatibility vary; this is the first numbered release, not a guarantee of playability.
 
-[Downloads](#downloads) · [1. Prepare the system](#1-prepare-the-system-once) · [2. Install](#2-install-kytyps5) ·
-[3. Add games](#3-add-your-games) · [4. PS5 Minimal Mode](#4-ps5-minimal-mode-optional-recommended) ·
-[Upscaling and frame generation](#upscaling-and-frame-generation) · [Tested games](#tested-games) ·
-[Troubleshooting](#troubleshooting) · [Credits](#credits-and-licenses)
+[**Download 0.1.0**](https://github.com/dmorazasanchez/KytyPS5-Native---BC-250-HelixSR-/releases/tag/v0.1.0) · [Report an issue](https://github.com/dmorazasanchez/KytyPS5-Native---BC-250-HelixSR-/issues) · [Upstream](https://github.com/superkeka/KytyPS5-Native)
+
+[Downloads](#downloads) · [Quick start](#start-here) · [Host preparation](#host-preparation-and-memory) · [Library and archives](#library-and-archives) · [Performance profiles](#performance-profiles) · [Graphics](#graphics-reconstruction-and-frame-generation) · [HelixSR setup](#set-up-optional-helixsr) · [Game sessions](#dedicated-ps5-gaming-mode) · [Tested games](#tested-games-and-compatibility) · [Developer reference](#developer-reference) · [Troubleshooting](#controller-operation-and-troubleshooting) · [Build and validation](#build-source-and-validation) · [Credits](#credits-and-licenses)
 
 ## Downloads
 
-**Beta 11 targets CachyOS on AMD BC-250.** The new GTA VI backend was built with CachyOS glibc 2.44 and tested on the patched CachyOS BC-250 kernel and RADV driver. SteamOS users can still download Beta 10 from the releases page.
+| Release asset | Size | Description |
+| --- | ---: | --- |
+| [AppImage](https://github.com/dmorazasanchez/KytyPS5-Native---BC-250-HelixSR-/releases/download/v0.1.0/KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage) | 238 MiB | Recommended single-file Linux application. |
+| [Portable TAR](https://github.com/dmorazasanchez/KytyPS5-Native---BC-250-HelixSR-/releases/download/v0.1.0/KytyPS5-Native-BC-250-0.1.0-x86_64.tar.gz) | 281 MiB | Same runtime in an extracted folder, without FUSE. |
+| [Source and build records](https://github.com/dmorazasanchez/KytyPS5-Native---BC-250-HelixSR-/releases/download/v0.1.0/KytyPS5-Native-BC-250-0.1.0-source-and-build-records.tar.gz) | 307 MiB | Release source, historical source snapshots, patches, pinned dependency sources, and compilation records. |
+| [SHA256SUMS](https://github.com/dmorazasanchez/KytyPS5-Native---BC-250-HelixSR-/releases/download/v0.1.0/SHA256SUMS) | — | Verify the downloads. |
+| [Release notes](https://github.com/dmorazasanchez/KytyPS5-Native---BC-250-HelixSR-/releases/download/v0.1.0/RELEASE-NOTES.md) · [Validation](https://github.com/dmorazasanchez/KytyPS5-Native---BC-250-HelixSR-/releases/download/v0.1.0/VALIDATION.md) | — | Scope of testing and known limitations. |
+| [Build manifest](https://github.com/dmorazasanchez/KytyPS5-Native---BC-250-HelixSR-/releases/download/v0.1.0/BUILD-MANIFEST.json) · [ELF ABI audit](https://github.com/dmorazasanchez/KytyPS5-Native---BC-250-HelixSR-/releases/download/v0.1.0/ELF-ABI.json) | — | Exact binary identities and library version requirements. |
 
-From [Releases](https://github.com/dmorazasanchez/KytyPS5-Native-beta/releases), pick **one** of the first three:
+The 0.1.0 release is public and is not marked as a prerelease. It replaces the Beta 11–16 development packages as the current numbered release. The previous betas remain in [release history](https://github.com/dmorazasanchez/KytyPS5-Native---BC-250-HelixSR-/releases). There is no separate ZIP or Labwc Minimal Mode archive in 0.1.0. Keep the AppImage or extracted folder at a permanent location, e.g. `~/Applications`. The desktop and dedicated-session installers refer to that location. Re-register shortcuts if it moves.
 
-| File | What it is |
+## Start here
+
+1. Download the AppImage and `SHA256SUMS` from the published 0.1.0 release.
+2. In the download directory, make the AppImage executable and start it.
+
+   ```bash
+   chmod +x KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage
+   ./KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage
+   ```
+
+3. In the launcher, choose **Add Game Folder**. Pick a directory containing `eboot.bin`, a supported archive, or the parent directory of your library. Then select a game and choose **Play**.
+4. Start with **Dmorazasanchez**, **Game default** reconstruction, and frame generation **Off**. This gives you a baseline for that game and host. The launcher can close during play and reopen when the game exits.
+
+Once the AppImage is executable, it can also open from a graphical file manager. Use the same AppImage as a non-Steam game's executable when adding it to Steam and leave forced Proton compatibility off. This is a Linux application. Proton is used separately by the optional HLX helper. A compatible Gamescope session supplies its own display environment. The main launch path runs as your normal user.
+
+### Verify or run without FUSE
+
+If you downloaded both containers and the companion files, run the full checksum list. For a single AppImage download, select its line from the same list.
+
+```bash
+sha256sum -c SHA256SUMS
+grep -F '  KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage' SHA256SUMS | sha256sum -c -
+```
+
+If mounting the AppImage fails, use its extract-and-run mode. The TAR offers an extracted directory you can keep.
+
+```bash
+./KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage --appimage-extract-and-run
+
+tar -xzf KytyPS5-Native-BC-250-0.1.0-x86_64.tar.gz
+./KytyPS5-Native-BC-250-0.1.0-x86_64/AppRun
+```
+
+Use the same options shown below with `AppRun` in the extracted directory.
+
+## Host requirements and validation
+
+- **Hardware** is an AMD BC-250 with an x86-64-v3 CPU. Available cores, compute units, VRAM and GTT vary by board and host configuration.
+- **Driver stack** is a BC-250-capable AMDGPU/KFD kernel, Mesa RADV, the Vulkan loader, and read/write access to the matching `/dev/dri/renderD*` and `/dev/kfd`. The host supplies GPU queues, memory mappings and synchronization.
+- **Userspace** for the complete candidate imports glibc **2.44**, GLIBCXX **3.4.35**, and CXXABI **1.3.13**. The consolidated fast and serial cores themselves import glibc **2.38**. Compatibility graphics and the MastaG reference route contribute to the higher package floor. The bundle includes .NET and Python.
+- **Desktop and input** use the host display, audio and input services. Use X11 or an Xwayland-enabled session for the launcher. DualSense discovery depends on the system exposing the controller to SDL.
+
+Validation used CachyOS BC-250 kernel `7.3.7-2.469-cachyos-bc250`, glibc 2.44 and Mesa RADV for GFX1013. The tested board reported 40 active compute units, 512 MiB VRAM and 14 GiB GTT. Those are observations from that board. The validation report covers launcher startup, isolated user state, Labwc/Xwayland, headless Gamescope, controller input, archive fixtures and supervised launch handoff. A subsequent isolated GTA VI startup test confirmed native Vulkan HelixSR Model E at 1080p to 4K. Extended gameplay, sustained frame generation, HDR, VRR and optional graphics performance remain unverified. [Validation report](https://github.com/dmorazasanchez/KytyPS5-Native---BC-250-HelixSR-/releases/download/v0.1.0/VALIDATION.md)
+
+## Host preparation and memory
+
+The BC-250 is a shared-memory CPU/GPU system. The board normally has 16 GB of physical RAM; the amount available to Linux and the GPU depends on firmware reservations and the driver. Larger games can require most of that pool. Do not equate GTT addressable capacity with extra physical RAM.
+
+| Item | Recommendation / explanation |
 | --- | --- |
-| `KytyPS5-BC250-<version>-x86_64.AppImage` | The whole emulator in one file. Recommended. |
-| `KytyPS5-BC250-<version>-x86_64.tar.gz` | The same program as a folder (no FUSE needed). Extract, then use `./AppRun`. |
-| `KytyPS5-BC250-<version>-x86_64.zip` | The same folder as a ZIP. |
-| `KytyPS5-BC250-<version>-PS5-Minimal-Mode.tar.gz` | Optional separate installer for PS5 Minimal Mode, the low-RAM game session. |
-| `KytyPS5-BC250-<version>-source.tar.gz` | Source of the launcher and packaging. |
-| `SHA256SUMS` | Checksums: `sha256sum -c SHA256SUMS`. |
+| BIOS UMA / VRAM | 512 MiB is the validated configuration. On compatible P3.00 Chipset Menu BIOS, see Chipset → GFX Configuration → UMA Frame Buffer Size. For stock firmware, consult [bc250_memcfg](https://github.com/fanoush/bc250_memcfg) before changing settings. No BIOS flashing is required by this package. |
+| BC-250 patched kernel | [MastaG's linux-cachyos-bc250](https://github.com/MastaG/linux-cachyos-bc250) is a relevant source of the required driver patches. Choose a kernel matched to the installed system and retain a working boot entry. |
+| GTT | `ttm.pages_limit=3670016` corresponds to 14 GiB with 4 KiB host pages. Insufficient addressable memory can prevent large titles from loading. |
+| Compute units | The validation board has 40 active CUs. Other boards can differ; a setting cannot unlock physically unavailable units. |
+| GPU clock governor | [cyan-skillfish-governor](https://github.com/filippor/cyan-skillfish-governor) can manage the board's GPU clocks. Use frequencies, voltages and cooling suitable for your own board; no overclock is applied automatically. |
+| Swap and zswap | Keep a sensible host memory policy. Dedicated Gaming Mode permits swap by default; per-game no-swap scopes and experimental system-wide zswap options have different effects. A disabled zswap shrinker can worsen memory pressure with HLX and frame generation. Do not disable it merely because an older guide did. |
+| Compositor | A lightweight dedicated session leaves more memory than a full desktop with background applications. Actual savings vary; no guaranteed idle-RAM or FPS figure is claimed. |
 
-Keep the AppImage or the extracted folder in a permanent place (for example `~/Applications`). The menu entry,
-Steam shortcut and Minimal Mode all point to it. If you move it, run `--install-desktop` again (and the Minimal Mode
-installer, if you use it).
+### Configure a supported host
 
-**HDR10 when available** defaults to **Automatic** for new profiles. In Steam Gaming Mode it follows Gamescope’s HDR output and the Decky HDR toggle. In PS5 Minimal Mode it allows HDR on compatible Labwc displays during play and returns the dashboard to SDR. Select **Off** or **On** in a game’s Screen & video settings to override the automatic choice. Existing per-game settings carry over.
+First inspect your machine from a terminal in Desktop Mode:
 
-## What you need
+```bash
+./KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage --doctor
+./KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage --prepare-system --status
+./KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage --prepare-system --dry-run
+```
 
-| | Requirement |
+If the driver is appropriate and required settings are missing, review the proposed changes, then run `--prepare-system` with administrator access and reboot. The tool detects known Limine, GRUB, SteamOS and rpm-ostree configuration styles, records its changes, and installs the `kyty-lodhw` helper. Installer detection is not a claim that the 0.1.0 binaries have been validated on every distribution. It does not install a new kernel, flash firmware or set an overclock.
+
+| Managed setting | Purpose |
 | --- | --- |
-| Hardware | AMD BC-250 (GPU `1002:13fe`). Ordinary PC GPUs are not supported. |
-| BIOS | **512 MB UMA / VRAM.** On the modded P3.00 "Chipset Menu" BIOS: *Chipset → GFX Configuration → UMA Frame Buffer Size → 512M*. On the stock BIOS, set it without flashing with [bc250_memcfg](https://github.com/fanoush/bc250_memcfg): `sudo ./bc250memcfg UMA_SIZE 512`. More VRAM takes RAM that games need. |
-| System | SteamOS 3.9 (tested: 3.9.5), CachyOS (tested), or another x86-64 Linux with glibc 2.38+, a working amdgpu/Mesa (RADV) stack and systemd. |
-| GPU driver | **The patched BC-250 amdgpu with its compute units unlocked: 36 or more active** (40 on most boards, 36 or 38 on some; the stock driver leaves 24, about 60% of the GPU). See [Patched amdgpu](#required-patched-amdgpu-all-compute-units). `--doctor` checks it. |
-| RAM | 16 GB (the BC-250's). Large games use about 13–14 GB of it; see [Memory](#memory-why-the-session-matters). |
-| Disk | About 2.5 GB for KytyPS5, plus your games. |
+| `ttm.pages_limit=3670016` | Target 14 GiB GTT on the validated configuration. |
+| `amdgpu.sched_policy=2`, `amdgpu.vm_update_mode=0` | GPU queue and virtual-memory update policy for this native backend. |
+| `amdgpu.cwsr_enable=0` | Stock-module setup; patched modules have their own wave-save handling. |
+| `amdgpu.bc250_cc_write_mode=3`, `amdgpu.bc250_gfx_eop_events=2` | Patched-driver CU selection and end-of-pipe event path. An enabled parameter does not prove event delivery succeeds. |
+| `amdgpu.bc250_gfx_queues=2`, `amdgpu.bc250_mtype_rw=1`, `amdgpu.bc250_tlb_flush_type=0`, `amdgpu.bc250_flush_by_runlist=3`, `amdgpu.bc250_fault_prefault=16` | Additional patched-driver settings, offered only when the running module exposes them. |
+| `kyty-lodhw.service` | Optional privileged GPU-register helper, installed separately from ordinary game processes. |
 
-## 1. Prepare the system (once)
+Existing conflicting values are reported for review; do not blindly copy module arguments from another kernel. After reboot, inspect `--prepare-system --status` and `--doctor` again. `--prepare-system --revert` reverses managed changes; reboot afterwards. For manual upstream driver information see [BC-250 AMDGPU notes](https://github.com/dmorazasanchez/KytyPS5-Native---BC-250-HelixSR-/blob/v0.1.0/tools/bc250-amdgpu/README.md).
 
-Do this in **Desktop Mode**, in a terminal (SteamOS: *Konsole*). It needs your password (on SteamOS, set one first
-with `passwd` if you never did).
+**Other distributions:** older betas were tested on SteamOS, but the complete 0.1.0 package has newer library requirements. The AppImage is not a statically linked universal Linux binary. SteamOS, Bazzite, Fedora and other Arch variants must satisfy the ABI and host-driver requirements; they are not claimed as validated 0.1.0 targets.
 
-```sh
-chmod +x KytyPS5-BC250-*-x86_64.AppImage
-./KytyPS5-BC250-*-x86_64.AppImage --prepare-system
+## Library and archives
+
+**ZAR, Fast ZAR and LZ4 are integrated into the consolidated release.** Fast and serial describe the read path; Zstandard and KYL4/LZ4 describe the archive codec. Changing the extension or switching the reader does not convert an archive. There is no guarantee that LZ4 makes every game faster: storage bandwidth, compression ratio, CPU cost, cache behavior and the title's streaming pattern all matter.
+
+| Input | Parallel reader | Compatibility reader |
+|---|---|---|
+| Extracted game directory with `eboot.bin` | Yes | Yes |
+| Standard ZArchive with Zstandard blocks, `.zar` | Yes | Yes |
+| KYL4 ZArchive with LZ4 blocks, `.zar`, `.lz4.zar`, or `.lz4` | Yes | Yes |
+
+The two readers are available with the consolidated backend. **Parallel (Zstd / KYL4)** is the default and coalesces reads of compressed blocks. **Compatibility (serial)** reads the same formats through a simpler I/O path. Use the serial reader if you are investigating archive errors or streaming problems. The **Compatibility performance profile** and the **Compatibility archive reader** are separate settings.
+
+The launcher reads title, version and artwork directly from a supported archive, including a game inside a nested directory. It caches the selected metadata and hands the original archive plus its nested path to the core. Archives can remain on an external drive. If a drive's mount path changes, add the library again under its new path. A standalone LZ4 stream needs conversion to a KYL4 ZArchive. Choose the consolidated backend for KYL4. The reference executables accept extracted games and their supported standard ZArchive inputs.
+
+### Create an archive
+
+Use legally obtained, supported game data. Exzap ZArchive writes a standard archive from an extracted directory. Packwright 1.4.3 can stream supported PS5 debug packages into standard ZArchive without first creating a complete extracted game directory. Check the generated archive before relying on it.
+
+```bash
+zarchive /path/to/extracted-game /path/to/game.zar
+packwright convert /path/to/supported-debug.pkg --to zar -o /path/to/game.zar
+packwright verify /path/to/game.zar
 ```
 
-Then **reboot**, and check:
+A KYL4 archive needs a writer that explicitly emits the KYL4 format. The file extension alone does not change the codec. A standalone KYL4 converter remains outside the verified distribution. [Exzap ZArchive](https://github.com/Exzap/ZArchive) · [Packwright 1.4.3](https://github.com/itsmemac/Packwright/releases/tag/v1.4.3)
 
-```sh
-./KytyPS5-BC250-*-x86_64.AppImage --prepare-system --status
+### Updates, DLC and patches
+
+There is no verified one-click PKG update installation or separate update-archive overlay in 0.1.0. Use a supported, legally obtained game directory or archive with applicable update contents already merged; delta updates can require a dedicated tool. Back up the base game and saves first. Add the resulting game to the library again if its path changes. DLC recognition and version-checked patches depend on the title and backend; a different executable hash can disable previously applicable patches or reconstruction profiles.
+
+Use a game's settings to inspect the available patches and cheats or import a compatible JSON/XML patch. Only use version-matched patches; an option appearing in the launcher does not prove that the patch is compatible with every build. Keep game modifications independent of performance experiments.
+
+## Performance profiles
+
+Open **Settings → Performance Profiles** for the global selection. To try a change on one game, open that game's settings. Use **Inspect configuration** for one profile or **Compare profiles** for the settings that differ.
+
+| Profile | What it changes |
+|---|---|
+| **Dmorazasanchez** | Recommended starting point. Uses the consolidated defaults, including block-aware AMM allocation, adjacent unbind batching and synchronous virtual-memory completion by default. |
+| **MastaG** | Uses the smallest suitable contiguous AMM range and requests renderer unbind batching, presentation drain isolation, stream renewal after mapping changes, explicit synchronization and deferred VA completion. The core probes the driver before activating optional paths. Settings supported only by the MastaG reference engine are shown in Developer Settings. |
+| **Superkeka Main** | Uses first-fit AMM allocation. Choose **Main** on the Superkeka card and apply it. |
+| **Superkeka Dev** | Uses block-aware best-fit AMM allocation. Choose **Dev** on the same card and apply it. |
+| **Compatibility** | Uses conservative memory mapping and batching settings, disables GEM_VA2 and deferred VA completion requests, and uses APR lookahead mode 0. |
+| **Custom** | Starts with the consolidated defaults and applies your individual strategy choices. |
+
+Both Superkeka variants request a transient per-game no-swap scope where the user session permits it. The system swap configuration stays in place. If the scope is unavailable, the host session policy applies.
+
+A per-game profile can inherit the global configuration. **Restore profile defaults** returns the selected scope to its base strategy values. **Inherit global performance settings** clears the game-specific profile and strategy overrides. The active profile and manual overrides are visible in the launcher. If a driver feature falls back, the selected profile stays saved. Check Developer Settings and the launch log for the effective result.
+
+### How the native backend works
+
+The fork is designed around the BC-250's AMD GPU architecture. Guest PS5 command buffers are translated and submitted through the native GPU path, using AMDGPU/KFD queues, GEM-backed memory mappings and GPU synchronization. Rendering work and asynchronous compute can use separate hardware queues; guest memory ownership, submission ordering and fence completion still have to be preserved. Native ray tracing, resource mappings and PS5 register handling remain title- and driver-dependent.
+
+The consolidated build integrates selected Superkeka, MastaG and local development changes, not a wholesale replacement with either upstream binary. Major areas include:
+
+- **AMM memory allocation and unbind batching:** reduce redundant work across adjacent mappings; allocation strategy can be changed independently.
+- **APR streaming:** retain archive readers/cache, coalesce reads and avoid redundant copies where supported; lookahead and read advice are selectable.
+- **GPU submission and synchronization:** explicit VA synchronization, PRT mapping handling, VM-generation tracking, optional GEM_VA2 probing and hardware queue selection. Advanced paths are gated by actual kernel support, and a requested feature can fall back.
+- **Audio and controllers:** selected asynchronous ACM, two-level convolution and DualSense changes from MastaG, with title-specific compatibility behavior.
+- **Temporal graphics:** version-checked reconstruction, same-frame depth/motion/history inputs, Vulkan-first HelixSR helper and FSR 3.1 integration. These paths preserve the game's own graphics when the replacement interface cannot be verified.
+
+The **Dmorazasanchez profile is a strategy preset**, not an assertion that every integrated feature is faster than every upstream alternative. Profile comparison and separate reference executables are provided so users can measure differences on their own board.
+
+### Developer options and reference engines
+
+- **Kernel capabilities** shows evidence for GEM_VA2, deferred TLB batching, explicit synchronization and EOP. Some facts are available before launch. Effective initialization comes from the core's startup log.
+- **AMM** controls how the guest memory allocator finds ranges and batches map or unmap work. **APR** controls archive streaming. APR lookahead modes 0–3 and normal, random or sequential read advice can be selected where supported. The physical storage and game workload affect the result.
+- **Reference executables** are separate MastaG and Superkeka Dev routes for technical comparison. Their saves are isolated from the default consolidated route. Superkeka Main is available as an integrated profile. Legacy and reference engines can expose a narrower graphics and archive feature set.
+- **Experimental options** include selected GPU-memory and PRT strategies. Keep the profile defaults unless testing a specific feature and reviewing the startup evidence.
+- **Ray tracing** is a separate option on supported routes. Patches and cheats are checked against the selected game's identity and version. Keep corrections, patches and performance tests independent so you can identify the source of a change.
+
+## Graphics, reconstruction and frame generation
+
+Three settings describe different parts of the graphics pipeline.
+
+1. **Render resolution** controls the internal rendered image where the title allows it. With an HLX ratio preset, internal rendering is relative to the selected reconstruction output.
+2. **Reconstruction output** is the image size produced by the selected upscaler. **Use screen resolution** follows the screen setting. A supported preset can reconstruct at an intermediate size such as 1440p or 1800p before output scaling.
+3. **Display resolution and refresh rate** describe the presentation target. The compositor and display decide which output modes, HDR and VRR capabilities are available.
+
+For a new title, start with **Game default** reconstruction. This lets the title use its native TAA or reconstruction path. After setup, **Automatic** can select HLX FSR 4 for a compatible title. **HLX / FSR 4** and **HLX / DLSS (Model E)** request specific methods. The launcher keeps the saved selection and reports the effective game-native fallback when a requested component is unavailable. Some resolution and reconstruction changes apply on the next launch.
+
+### HelixSR Vulkan-first architecture (Neon integration)
+
+The release retains the Vulkan-capable HLX IPC helper and the optimized native reconstruction route. The optional helper runs with Proton Wine 11, while Kyty itself remains a native Linux executable. With compatible locally imported HelixSR files, the helper prefers Vulkan, using the Vulkan FSR runtime or the Vulkan-ready DLSS Model E network. A legacy D3D12 route is available where the helper's capability checks require it; otherwise the title can retain its native reconstruction. Do not assume a selected method is active: inspect the startup and helper logs.
+
+A live 0.1.0 test confirmed the native Vulkan Model E network running on AMD BC-250 / RADV GFX1013, from **1920×1080 to 3840×2160**, with render-resolution motion vectors, temporal jitter and a supplied history-control mask. This is measured initialization and execution evidence, not a sustained gameplay benchmark or a claim that every title has a Vulkan-ready profile.
+
+### Choosing a render preset
+
+| Preset | How to use it |
+| --- | --- |
+| Game default / Dynamic | Establish native behavior first; the title controls its render scale when supported. |
+| DLAA / Ultra Quality | Higher internal resolution; may leave insufficient memory or GPU time for frame generation. |
+| Quality | Typically 2560×1440 internal for 4K on the matched GTA profile. |
+| Balanced | Typically 2304×1296 internal for 4K on that profile. |
+| Performance | Typically 1920×1080 internal for 4K on that profile; a sensible starting point for demanding titles. |
+| Ultra Performance | Lower internal resolution where supported; expect more reconstruction artifacts. |
+
+These are profile-dependent choices, not a universal PS5 render-resolution table. A 4K display, a 4K reconstruction output and native 4K rendering are three different things. Frame generation does not increase the underlying simulation rate. The game's render mode, compositor and TV refresh range all affect what is presented.
+
+### Native FSR 3.1 frame generation
+
+The frame-generation route is designed to interpolate using depth and motion from the game rather than just doubling identical images. On the matched GTA VI profile, the release uses resolution-aware working buffers (1080p Performance, 1296p Balanced, 1440p Quality), early temporal guides, a 32-phase camera-jitter option, same-frame history-control input and HUD-less pairing where required. It retains a separate native rendering path and does not promise that every frame will have usable guides.
+
+For **PPSA38500 01.002.001 with a verified executable**, the correction menu provides these individual controls (enabled by default in that tuning group):
+
+| Control | Intended effect |
+| --- | --- |
+| Correction master | Toggles all four corrections together, retaining individual choices; does not switch off FSR 3.1 itself. |
+| Screen-edge correction | Reduce artifacts near the boundary of generated frames. |
+| Local shadow and vehicle correction | Reduce ghosting around moving shadows and vehicles. |
+| Local strength | 0.0–1.0 in 0.1 steps, default 0.5. |
+| Character and occluder correction | Reduce artifacts at foreground silhouettes. |
+| Temporal shadow stabilization | Reduce flicker between generated frames. |
+
+These are intended corrections, not a guarantee of artifact-free interpolation. In 0.1.0 the Vulkan network was observed running, but sustained generated-frame delivery and ghosting improvements were not independently validated across a demanding route.
+
+In **Upscaling & Frame Generation**, use **Frame Generation → FSR 3 · 2×** on a supported title. The core uses the game's depth and motion to insert a generated frame between rendered frames. **Automatic** can enable it below 50 rendered FPS where supported, and the core can pause it under memory pressure. A 30 FPS render rate with 2× frame generation can present around 60 FPS while the game logic and input still follow its rendered frames.
+
+Some version-checked titles expose extra **Frame Generation Corrections**. The master switch controls four corrections together and keeps their individual choices. Depending on the verified title, you may see screen-edge correction, local shadow or vehicle correction, character and occluder correction, and temporal shadow stabilization. Local strength adjusts the local correction. Resolution-aware working buffers and 32-phase jitter, depth, motion and history corrections are used on the matching integration paths. These controls can differ by title and build.
+
+### Lossless Scaling frame generation
+
+**Fixed 2×** doubles presentation frames. **Adaptive 60 FPS** aims for a 60 FPS presentation target. The two Lossless Scaling modes use the MAKO presentation layer and need a compatible `Lossless.dll` from your own Lossless Scaling installation. Kyty can detect it in a Steam library or import it explicitly:
+
+```bash
+./KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage --setup-lossless "/path/to/Lossless.dll"
 ```
 
-Every line should say `OK`. `--prepare-system` detects your system and adds only what is missing:
+Choose one frame generator for troubleshooting. Active Lossless Scaling takes precedence over native FSR 3.1. If its DLL is unavailable, the launcher reports that the requested frame generation is off. Try the game with frame generation **Off** first if you see ghosting, uneven pacing, black screens or memory pressure.
 
-| Setting | Why | SteamOS | CachyOS / Arch with Limine | Arch with GRUB | Bazzite / rpm-ostree |
-| --- | --- | --- | --- | --- | --- |
-| `amdgpu sched_policy=2 vm_update_mode=0 cwsr_enable=0` | KytyPS5's GPU queues (KFD). **Without them games stall on a black screen**: SteamOS's defaults (0 / −1 / 1) make Ghost of Yōtei stop at its first frames. | `/etc/modprobe.d/kytyps5-native.conf` | `KERNEL_CMDLINE` lines in `/etc/default/limine` | `/etc/default/grub` | kernel arguments |
-| `ttm.pages_limit=3670016` (14 GiB GTT) | Games with more than 8 GiB of memory stall while loading without it. | `/etc/default/grub.d/kytyps5-native.cfg` + `update-grub` | same Limine lines + `limine-update` | `/etc/default/grub` + `grub-mkconfig` | kernel argument |
-| `kyty-lodhw` GPU helper | Sets the PS5 GPU registers the games expect. | systemd service | systemd service | systemd service | systemd service |
+## Set up optional HelixSR
 
-- A value you already set yourself is never overwritten; `--status` shows it as `CONFLICT` so you can decide.
-- `--prepare-system --dry-run` shows the exact changes first. `--prepare-system --revert` removes exactly what it
-  added (then reboot). Everything it added is recorded in `/var/lib/kyty-beta-system/prepare-system.json`.
-- On SteamOS these files live in `/etc` and `/var`, which SteamOS keeps across updates; the read-only `/usr` is only
-  unlocked for the moment `update-grub` runs. A SteamOS update that changes the kernel keeps them.
-- It does not touch the BIOS, the kernel package, the GPU driver module or the clocks.
+You can play with game-native graphics before setting up anything here.
 
-### Recommended: GPU clock governor
+### HLX FSR 4
 
-Without a governor the BC-250's GPU stays near **1500 MHz**. Games run, but upscaling costs more time per frame
-(measured with Ghost of Yōtei: HLX FSR 4 took **5.5 ms** a frame at the default clock and **4.4 ms** with the governor).
-Install [cyan-skillfish-governor](https://github.com/filippor/cyan-skillfish-governor) (SMU branch):
+1. Obtain the official **HelixSR 3.4.1 ZIP** and a compatible **Proton Wine 11** runtime. Use the Proton `files` directory that contains executable `bin/wine`. [HelixSR 3.4.1 ZIP](https://github.com/lonewolf0622/HelixSR/releases/download/v3.4.1/HelixSR-3.4.1.zip) · [CachyOS Proton](https://github.com/CachyOS/proton-cachyos)
+2. Register Proton and import the ZIP. Keep the Proton directory in place because Kyty registers it by path.
 
-- **CachyOS:** `cyan-skillfish-governor-smu` from the `bc250-cachyos` repository of
-  [linux-cachyos-bc250](https://github.com/MastaG/linux-cachyos-bc250).
-- **SteamOS:** through [bc250-steamos](https://github.com/keyboardspecialist/bc250-steamos) (*Power and thermals*).
+   ```bash
+   ./KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage --import-upscalers \
+     --proton "/path/to/Proton/files" \
+     --helix-zip "/path/to/HelixSR-3.4.1.zip"
+   ```
 
-Pick a clock range your cooling can hold; the setup above does not change clocks. `--doctor` warns when no governor
-runs.
+3. The importer checks Proton Wine's major version and verifies the ZIP hash. It copies the selected Vulkan and DX12 FSR files and notices into your Kyty data directory. Check `--doctor`, choose **HLX / FSR 4** or **Automatic** for a compatible game, then check its launch log for the effective graphics path.
 
-### Required: patched amdgpu (all compute units)
+The official ZIP SHA-256 is `31ab3fcee0aa385712c123c6717dc579c60aeaeff40f705dbe91753f96ac46da`. Pass the original release ZIP to the importer. If Proton moves, register its new `files` path. A successful import confirms local file availability. A game launch provides the evidence that the route initialized.
 
-The packages are tested on, and their per-game settings tuned for, Superkeka's BC-250 amdgpu patch. It enables the
-compute units the stock driver leaves off (`amdgpu.bc250_cc_write_mode=3`: **40** active on most boards, 36 or 38 on
-some; stock: 24), maps the game's shared memory the way the PS5 does, and routes the GPU's interrupts to the emulator
-(`amdgpu.bc250_gfx_eop_events=2`). On the stock driver games start, but run on about 60% of the GPU, and heavy games
-need about **400 MiB more GPU memory**, which keeps native frame generation paused in Ghost of Yōtei.
+### HLX DLSS Model E
 
-- **CachyOS:** the `linux-cachyos-bc250` kernel from [linux-cachyos-bc250](https://github.com/MastaG/linux-cachyos-bc250)
-  includes it.
-- **SteamOS:** build it for your kernel with [`tools/bc250-amdgpu`](tools/bc250-amdgpu/README.md). This replaces the
-  GPU driver module; read that README first, keep its rollback, and rebuild after a SteamOS kernel update.
+Register Proton and have the same official HelixSR ZIP available. Run this explicit setup from a terminal:
 
-`--prepare-system` sets the module's options (including the two above) when the patched module is loaded; reboot
-afterwards and check that `--doctor` reports **Compute units >= 36**.
-
-## 2. Install KytyPS5
-
-```sh
-./KytyPS5-BC250-*-x86_64.AppImage --install-desktop     # adds "KytyPS5 Beta" to the application menu
-./KytyPS5-BC250-*-x86_64.AppImage --doctor              # checks everything; changes nothing
+```bash
+./KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage \
+  --setup-helix-dlss "/path/to/HelixSR-3.4.1.zip"
 ```
 
-Start **KytyPS5 Beta** from the menu. The launcher works with a controller (DualSense, DualShock 4, Xbox) or a
-keyboard and mouse.
+HelixSR can prompt before obtaining NVIDIA components. Its setup generates the network locally and places the result under the Kyty user data directory. The optional desktop shortcut also opens setup in a terminal and asks for the ZIP path. When setup succeeds, choose **HLX / DLSS (Model E)** for the applicable title and restart the game. A game launch does not initiate a network download or substitute FSR 4 for missing DLSS. See the startup log for the recorded fallback if initialization fails.
 
-**Steam Game Mode (SteamOS):** in Desktop Mode, Steam → *Add a Game* → *Add a Non-Steam Game* → pick
-**KytyPS5 Beta**. Then in its *Properties → Compatibility*, leave *Force the use of a specific Steam Play compatibility
-tool* **off**: KytyPS5 is a Linux program, not a Windows one.
+## Dedicated PS5 Gaming Mode
 
-**Without FUSE** (some minimal systems): use the `.tar.gz`, or run the AppImage with `--appimage-extract` and start
-`squashfs-root/AppRun`. If a ZIP extractor dropped the executable bits:
-`chmod +x AppRun bin/* runtime/run-elf *.sh emulator/kyty_* framegen/mako/lib/*`.
+The **0.1.0** optional session uses the host's **Gamescope DRM backend**, Xwayland, a private session bus and PipeWire audio instead of the previous standalone Labwc-based Minimal Mode installer. It is separate from Steam Game Mode and from the developer's personal Limine boot entries. The supported installation is through the release itself; no personal paths or existing developer boot configuration are required.
 
-## 3. Add your games
+Save all desktop work first: entering the dedicated session closes desktop applications and switches the system session. A compatible host needs Gamescope with DRM, `--expose-wayland`, `--xwayland-count` and `--adaptive-sync` support, Xwayland, D-Bus, PipeWire, pipewire-pulse, WirePlumber, polkit and systemd 256 or later with a supported PAM login policy. The installer performs host preflight checks. If these are missing, use ordinary desktop or Steam Game Mode instead.
 
-In the launcher: **Settings → Game folders → Add**, and pick the folder that holds your games. KytyPS5 finds:
-
-- **Extracted games:** a folder with `eboot.bin` and `sce_sys/param.json`.
-- **`.zar` archives:** played directly, without extracting.
-- **Updates and DLC:** keep them merged into the game (the usual patched dumps). For Ghost of Yōtei, the
-  Complete Edition's add-on licences are registered automatically.
-
-External drives work. Keep the drive mounted under the same path; after you move games, add the new folder again.
-
-## 4. PS5 Minimal Mode (optional, recommended)
-
-PS5 Minimal Mode is a separate game session: it closes the desktop (KDE, Steam and their background services) and
-starts only a small compositor (labwc), audio and the KytyPS5 launcher, the way a console boots into its game. That
-leaves the most RAM for games, which upscaling and frame generation need. You return to your desktop without
-rebooting.
-
-Download `KytyPS5-BC250-<version>-PS5-Minimal-Mode.tar.gz`, and with KytyPS5 already installed (step 2):
-
-```sh
-tar -xf KytyPS5-BC250-*-PS5-Minimal-Mode.tar.gz
-cd KytyPS5-BC250-*-PS5-Minimal-Mode
-./install.sh --check     # shows what it will install on this system
-./install.sh             # installs (asks for your password)
+```bash
+./KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage --install-gaming-mode --dry-run
+./KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage --install-gaming-mode
 ```
 
-On an HDR-capable display, the session can follow **Game settings → Screen & video → HDR10 when available**.
-This requires Labwc 0.20 or later with its Vulkan renderer and the host's Wayland HDR support.
-The installer’s bundled Labwc runs in SDR. The PS-button Control centre also has **Shut down**.
+The installer requires administrator access for system integration. Keep the release in its permanent location. Open the installed PS5 Minimal/Gaming Mode menu entry. During a normal game launch, the controller-first GUI can exit to free resources, a supervisor keeps the session alive, and the launcher reopens when the game exits. Closing the entire launcher or requesting Return to Desktop Mode leaves the session; the health mechanism attempts to restore the desktop on failure. Standalone Gamescope is not a full desktop window manager, and desktop-style Alt+Tab is not guaranteed.
 
-The installer detects the system and uses the matching setup:
+The dedicated session allows swap by default. `--disable-session-swap` is an explicit experimental opt-in; it can increase out-of-memory risk on this 16 GB board. Do not use it as a universal speed setting.
 
-| | SteamOS | CachyOS / Arch |
-| --- | --- | --- |
-| Compositor | labwc bundled with the installer (SteamOS has none), with the host's Wayland client library so it matches SteamOS's Mesa | the system's `labwc` (`sudo pacman -S labwc` if missing; the bundled one is used otherwise) |
-| Login | `systemd-userdbd` kept running during the switch (SteamOS otherwise fails the session login) | same, where the unit exists |
-| Return | back to SteamOS Desktop Mode | back to your display manager's session |
-| Needs | nothing else | `xorg-xwayland dbus pipewire pipewire-pulse wireplumber polkit` (the installer names any that are missing) |
+**Recovery:** use Ctrl+Alt+F4 to reach a text console if the installed session cannot return to the desktop, then log in and run `sudo /var/lib/kyty-beta-system/session/ps5-minimal-control desktop`. Use the host's ordinary recovery tools if a kernel/GPU hang prevents switching consoles. After returning to the desktop, `--uninstall-system` removes the managed session/helper and restores backed-up system definitions. It does not remove saves. Re-run `--prepare-system` if you want to reinstall only the helper and managed host presets.
 
-**Use it:** start **KytyPS5 PS5 Minimal Mode** from the application menu, or add that entry to Steam as a non-Steam
-game to start it from Game Mode. **Save your work first:** entering closes your desktop apps and turns off networking
-until you return.
+## Tested games and compatibility
 
-**Leave it:** in the launcher, *Control centre → Return to Desktop Mode*, or press **Super+Shift+E**. If the screen
-ever stays black: **Ctrl+Alt+F4**, log in, and run `sudo /var/lib/kyty-beta-system/session/ps5-minimal-control desktop`.
+The following covers and gameplay observations are preserved from the previous README. **These are historical tests from earlier development builds, not new 0.1.0 benchmark results.** The current release passed a bounded GTA VI boot/Vulkan reconstruction test; the other commercial titles have not yet been revalidated end-to-end in 0.1.0.
 
-The AppImage can install the same session with `--install-gaming-mode`. Remove it with `./install.sh --uninstall`
-(or the AppImage's `--uninstall-system`); this also removes the GPU helper, so run `--prepare-system` again if you
-keep using KytyPS5. Saves and settings stay.
-
-## Upscaling and frame generation
-
-Set these per game in the launcher (**game → Settings → Upscaling / Frame generation**), or globally in Settings.
-The [tested games](#tested-games) start with their tested choice.
-
-| Option | What it does | Needs |
-| --- | --- | --- |
-| **Upscaler → HLX FSR 4** | [HelixSR](https://github.com/lonewolf0622/HelixSR)'s FSR 4-class upscaler, run in place of the game's own FSR 3. | Nothing: included and set up automatically. |
-| **Upscaler → HLX DLSS** | HelixSR's DLSS Model E upscaler. | Built once on your PC: `--setup-helix-dlss` (below). Until then KytyPS5 uses HLX FSR 4. |
-| **Upscaler → Auto** | HLX FSR 4 once KytyPS5 has verified the game's upscaler inputs; the game's own otherwise. | Nothing. |
-| **Upscaler → Game** | The game's own upscaler. | Nothing. |
-| **Render preset** | Render resolution the upscaler starts from: DLAA, Ultra Quality, **Quality** (2560×1440 for 4K), Balanced, Performance, or Dynamic (the game's own). | |
-| **Native frame generation → FSR 3** | KytyPS5's own FSR 3.1 frame interpolation from the game's depth and motion vectors. **Auto** turns it on below 50 FPS. | Free RAM (it pauses itself rather than run the game out of memory). |
-| **Lossless Scaling FG → Fixed 2× / Adaptive 60 FPS** | Lossless Scaling frame generation through the bundled [MAKO Renderer](https://github.com/eugeniosegala/MAKO) 4.6.0. Replaces native frame generation for that launch. | **Your** Lossless Scaling. |
-
-Only one game upscaler interface is replaced; titles KytyPS5 has no verified route for keep their own upscaler, and
-the options above have no effect there.
-
-**HLX DLSS (optional):**
-
-```sh
-./KytyPS5-BC250-*-x86_64.AppImage --setup-helix-dlss
-```
-
-This runs HelixSR's own setup. It asks before downloading NVIDIA's DLSS 310.7.0 DLL from NVIDIA, builds the network
-on your PC (a few minutes) and stores it with KytyPS5. When it lists PC games at the end, press **Enter** on an empty
-line: KytyPS5 does not need HelixSR in any PC game. The built files contain NVIDIA's work: they stay on your PC and must
-not be shared.
-
-**Lossless Scaling frame generation:** KytyPS5 finds `Lossless.dll` by itself when Lossless Scaling is installed
-through Steam (any Steam library, also on an SD card or second drive). Otherwise point it at your copy once:
-
-```sh
-./KytyPS5-BC250-*-x86_64.AppImage --setup-lossless /path/to/Lossless.dll
-```
-
-If the DLL is not found, the game still starts, with Lossless Scaling off (the reason is in the game's log).
-
-### Memory: why the session matters
-
-On the BC-250 the GPU's memory *is* the system's RAM. Ghost of Yōtei uses about 13.5 GB of the 16 GB, so whatever else
-runs takes memory from upscaling and frame generation:
-
-- **Native frame generation** needs about 320 MB free and pauses itself below that (`"why":"memory"` in the log),
-  resuming when memory is available again.
-- **HLX upscaling** stops if the system runs out of memory (the game continues with its own FSR 3; select it again
-  to retry).
-
-So for the best results play in **PS5 Minimal Mode** (or Steam Game Mode), not in a desktop with other apps open.
-With the stock amdgpu, frame generation can still stay paused in the heaviest scenes; the
-[patched amdgpu](#required-patched-amdgpu-all-compute-units) gives it the extra room.
-
-### GTA VI on CachyOS
-
-**Helix Performance + FSR 3 frame generation is the best-performing GTA VI preset on BC-250.** It renders at 1080p, upscales to 4K with Helix FSR 4, and interpolates using a 1440p working image. The CachyOS gameplay test measured about **30 rendered FPS and 60 displayed FPS** with FIFO and VRR. **Balanced and Quality have performance issues with frame generation enabled.** Balanced dipped to about 25–28 rendered FPS in the FIFO and VRR test. For either higher-resolution preset, turn off frame generation if you prefer steadier rendering.
-
-KytyPS5 automatically applies the tested profile for **PPSA38500 01.002.001** when the executable matches. The frame generation fix captures depth and motion vectors during the game's TAA pass, before later passes reuse those buffers. Helix FSR 4 is bundled and sets itself up on first run. VRR depends on the active compositor and display.
-
-## Tested games
-
-The figures below are from play on AMD BC-250. With frame generation enabled, displayed FPS includes interpolated frames.
-
-| Game | My gameplay results |
+| Game | Historical gameplay observations |
 | --- | --- |
 | <a href="https://www.playstation.com/en-us/games/astro-bot/"><img src="https://image.api.playstation.com/vulcan/ap/rnd/202406/0500/8f15268257b878597757fcc5f2c9545840867bc71fc863b1.png?w=400" width="96" height="96" alt="ASTRO BOT cover"></a><br>**ASTRO BOT** | 60 FPS. Helix improved image quality in my test. |
 | <a href="https://www.playstation.com/en-us/games/demons-souls/"><img src="https://image.api.playstation.com/vulcan/img/rnd/202011/1717/GemRaOZaCMhGxQ9dRhnQQyT5.png?w=400" width="96" height="96" alt="Demon’s Souls cover"></a><br>**Demon’s Souls** | Performance ran at 60 FPS. Cinematic ran at 30 FPS, or 60 FPS with frame generation. Helix improved image quality in my test. |
 | <a href="https://www.playstation.com/en-us/games/ghost-of-yotei/"><img src="https://image.api.playstation.com/vulcan/ap/rnd/202607/2723/890df32c227f619c5bd80e9f34ba2be53d0fea4b1615adee.png?w=400" width="96" height="96" alt="Ghost of Yōtei cover"></a><br>**Ghost of Yōtei** | Performance ran at 60 FPS. Quality and Ray Tracing each ran at 30 FPS, or 60 FPS with frame generation. |
 | <a href="https://www.playstation.com/en-us/games/marvels-wolverine/"><img src="https://image.api.playstation.com/vulcan/ap/rnd/202605/2215/a69481c5fa50fe19f42896d84fb7cbf37ab8646801a93322.png?w=400" width="96" height="96" alt="Marvel’s Wolverine cover"></a><br>**Marvel’s Wolverine** | Performance ran at 60 FPS. Fidelity ran at 30 FPS, or 60 FPS with frame generation. I played past the spot that previously crashed. |
 
-### Tested versions and package defaults
+### Title profiles shipped in 0.1.0
 
-What this package was tested with on BC-250 hardware. Other games and versions may work; KytyPS5 applies
-version-specific fixes only to the exact versions listed.
+The following are starting choices from the release's actual title-default JSON files, not fixed requirements. Global settings, per-game choices, executable/version checks and runtime component availability determine the effective route. In particular, optional HLX and FG may fall back.
 
-| Game | Title ID | Version | Starts with | Notes |
-| --- | --- | --- | --- | --- |
-| **Ghost of Yōtei** (Complete Edition) | PPSA26344 | 02.002.000 | HLX FSR 4, Quality, 4K output, FSR 3 frame generation | Plays on SteamOS and CachyOS. Complete Edition add-on licences registered automatically (fixes the endless loading screen); VideoDec2 frame-size fix for its videos; ray tracing mode uses the reserved graphics VMID fix (verified in a bounded test, not long sessions). Cheats available. |
-| **Demon's Souls** (Deluxe Edition) | PPSA01341 | 01.007.000 | Scream assertion recovery on | Tested on CachyOS. Recovery skips the in-game "Scream" assertion that otherwise stops the game; turn it off in the game's settings if you do not need it. The optional HDR-pass skip only applies to 01.004.000 / 01.007.000. Cheats available. |
-| **ASTRO BOT** (EU) | PPSA21567 | 01.018.000 | HLX FSR 4, Performance preset, FSR 3 frame generation | Tested on CachyOS. Its manual upscaling presets are applied only to the exact 01.018.000 EU executable; other regions keep the automatic route. |
-| **Marvel's Wolverine** | PPSA03671 | 01.001.005 | HLX FSR 4, Balanced preset, FSR 3 frame generation | Tested on CachyOS. Runs at its PS5 frame rates (Fidelity 30, Performance ~60) after fixing the emulator's TSC rate and leaving out the game's GPU frame pacer; the shader scanner handles split shaders, and the emulator restores each compute queue’s active shader when the next command buffer starts. A player confirmed that this build passed the previous opening-area crash. HLX and frame generation use a profile tested with this exact executable; every render preset works in both graphics modes (Fidelity upscales to 4K, Performance to 1440p, which the game stretches to 4K). With frame generation on, Fidelity renders at most 1920x1080: larger sizes leave its 30 fps no room for frame generation and drop to 20-28. For the sharpest Fidelity image, turn frame generation off and use Quality (a steady 30). |
-| **Grand Theft Auto VI** | PPSA38500 | 01.002.001 | HLX FSR 4, Performance preset, 4K output, FSR 3 frame generation, FIFO | Tested on CachyOS. Performance held about 30 rendered FPS and 60 displayed FPS in the gameplay test. Balanced and Quality can slow down with frame generation enabled. |
+| Game | Title ID / historical tested version | Starting title profile and notes |
+| --- | --- | --- |
+| **Ghost of Yōtei** | PPSA26344 / 02.002.000 | HLX FSR 4, Quality, 4K, FSR 3.1; earlier work addressed additional-content loading, video frame size and reserved VMID behavior. |
+| **Demon's Souls** | PPSA01341 / 01.007.000 | Scream assertion recovery requested; earlier versions included recovery/audio and version-specific HDR-pass experiments. |
+| **ASTRO BOT** | PPSA21567 / 01.018.000 (EU) | HLX FSR 4, Performance, FSR 3.1; exact executable matching for manual reconstruction presets. |
+| **Marvel's Wolverine** | PPSA03671 / 01.001.005 | HLX FSR 4, Balanced, 4K, FSR 3.1; previous development work targeted clock timing, shader handling and the opening-area crash. |
+| **Grand Theft Auto VI** | PPSA38500 / 01.002.001 | HLX **DLSS Model E**, Performance, 4K, FSR 3.1, FIFO, native RT requested. The current bounded test confirmed 1080p→4K Vulkan DLSS, with interpolation still unverified in extended play. |
 
-**Cheats:** *game → Settings → Cheats* lists the included cheats for Ghost of Yōtei 02.002.000 (infinite health,
-one-hit kill, max resources, uncapped FPS) and Demon's Souls 01.007.000 (infinite health, infinite stamina, 9,999,999
-souls). They start **off**; turn on the ones you want. You can also import your own patch JSON there.
+For other title versions, do not assume these choices or patches work; start game-native with frame generation off. Historical observations such as 30 rendered / 60 displayed FPS do not mean this release maintains that rate in every scene.
 
-**Settings you choose always win:** the per-game starting values above only apply until you change that game's
-settings. The global defaults are HLX/automatic upscaling, Quality preset, automatic native frame generation and
-4K output.
+### GTA VI recommended starting test
 
-## Data, updates and removal
+Start with Dmorazasanchez, the consolidated Parallel archive reader, 1080p Performance reconstruction to 4K, and frame generation **Off**. After confirming the game and Vulkan reconstruction are stable, try native FSR 3.1 2× and the default corrections. FIFO is the supplied title default. Balanced and Quality require more resources; compare with FG disabled before increasing render resolution. Verify effective native RT, archive-reader, mapping and reconstruction selections from the log rather than assuming an option saved in the UI is active.
 
-| Data | Location |
+If textures load late or disappear, compare the serial archive reader, APR settings and native rendering before changing multiple things. LZ4 is not a universal cure. Current GEM_VA2 kernel research is not part of this release.
+
+## Controller, operation and troubleshooting
+
+- Use the DualSense PS button to open the in-game controls where supported. In the launcher, use the D-pad and confirm/back buttons. On a keyboard, use arrows, Enter and Escape. `F3` opens settings, `F4` opens the library, `F10` opens session controls, and `F11` toggles fullscreen.
+- **The launcher fails to start.** Run it from a terminal so you can see the error. Try the TAR's `AppRun` if FUSE mounting fails.
+- **The library skips an archive.** Check that the input exists, the mount path is stable, the archive is complete, and its content matches the codec. Try adding it directly. For playback failures, try **Compatibility (serial)** on the consolidated backend.
+- **The game fails to initialize graphics.** Run the doctor. Check RADV selection, render-node access and KFD access. Try the **Compatibility** profile or start the launcher with the Safe Launch environment setting below to see whether optional paths are involved. A host without the required AMDGPU/KFD features needs a suitable host configuration.
+- **A setting did not take effect.** Check the game-specific profile, the selected executable and its log. Reopen the game after changing startup-only graphics settings. The title, version and capability checks can determine which controls apply.
+
+### Desktop shortcut and Safe Launch
+
+```bash
+./KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage --install-desktop
+KYTYPS5_SAFE_LAUNCH=1 ./KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage
+```
+
+The desktop shortcut points to the current AppImage location. Run the installer again if you move it. Safe Launch selects the consolidated serial archive reader and disables optional graphics injection for launches in that session. Start the launcher again normally to return to your saved choices.
+
+### Diagnostic commands and optional host preparation
+
+```bash
+./KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage --doctor
+./KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage --doctor --json
+./KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage --collect-report
+./KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage --prepare-system --status
+./KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage --prepare-system --dry-run
+```
+
+The doctor reads CPU and GPU information, render and KFD access, kernel capabilities, memory and swap, and available session information. `--collect-report` saves a local diagnostic archive. Review it before sharing because logs can contain system details and paths. `--prepare-system --status` and `--prepare-system --dry-run` show the optional managed host presets. Applying those presets requires administrator access and a reboot. `--prepare-system --revert` reverses the managed preset changes. Skip these preparation commands on a correctly configured host.
+
+### Troubleshooting checklist
+
+| Symptom | Start with |
 | --- | --- |
-| Settings and per-game choices | `~/.config/KytyPS5-Beta` |
-| **Saves** | `~/.local/share/KytyPS5-Beta/runtime/_SaveData/<TITLE ID>` |
-| Shader caches, trophies | `~/.local/share/KytyPS5-Beta/runtime` |
-| Upscalers, Lossless DLL copy, logs | `~/.local/share/KytyPS5-Beta/upscalers`, `lossless`, `logs` |
-| Game logs | `~/.config/KytyPS5-Beta/logs` |
+| AppImage does not open | Executable permission, host ABI/driver, terminal error, extract-and-run or TAR. The full package requires glibc 2.44 / GLIBCXX 3.4.35. |
+| Game opens to a black screen or stops loading | `--doctor`, correct AMDGPU/KFD access, GTT capacity, helper status and supported kernel settings. Try Safe Launch; do not assume a particular black screen has one cause. |
+| Texture/asset streaming stalls | Try serial vs parallel archive reader with the same archive; verify archive integrity, storage health and available memory. Compare APR lookahead/read advice individually. |
+| HLX falls back to game graphics | Verify the title hash, imported HelixSR 3.4.1 files, executable Proton Wine 11, and for DLSS the locally generated network. Check the effective route in logs. |
+| FG produces ghosting, flicker or low real FPS | Test FG off first; use a lower render preset, reduce other memory use and compare correction toggles individually. Keep only one frame generator active. |
+| Controller not recognized | Verify host input permissions and SDL discovery; use a normal user session with working audio/input services. |
+| Save not found | Check the selected backend, XDG data directory, title ID and game user ID. Reference engines have separate writable state. Restore from backup only when the game is closed. |
+| EOP or VA2 capability unavailable | Read the core's startup probe. Keep the working mapping path instead of forcing unsupported ioctls or driver flags. |
 
-**Update:** download the new AppImage, replace the old one at the same path (or run `--install-desktop` from the new
-location). Saves and settings are kept. Earlier betas' untouched global defaults (upscaling and frame generation off)
-are upgraded to the new defaults once; settings you changed are left alone.
+For a useful bug report, include release/version, kernel and Mesa, BC-250 configuration, title ID/version, selected backend, archive reader, render/output size, upscaler and FG state, steps to reproduce and the relevant log excerpt. `--collect-report` creates a local report; inspect/redact private data before sharing. Never upload game files, console keys, firmware or personal saves.
 
-**Back up saves:** copy `~/.local/share/KytyPS5-Beta/runtime/_SaveData`.
+## Saves, updates and offline use
 
-**Remove:** `--uninstall-system` (helper and Minimal Mode), `--prepare-system --revert` (driver options; reboot),
-`--install-desktop --remove` (menu entries), then delete the AppImage. Delete the two data folders above to remove
-saves and settings too.
+| Location with default XDG paths | Contents |
+|---|---|
+| `~/.config/KytyPS5-Beta` | Library settings, profiles, and per-game selections |
+| `~/.local/share/KytyPS5-Beta/runtime/_SaveData` | Consolidated game saves |
+| `~/.local/share/KytyPS5-Beta/reference-runtime` | Per-reference writable game data |
+| `~/.local/share/KytyPS5-Beta` | Patches, auxiliary data and optional graphics imports |
+| `~/.cache/KytyPS5-Beta` | Archive metadata and artwork cache |
+| `~/.local/state/KytyPS5-Beta` | Launch logs and diagnostic state |
 
-## Troubleshooting
+The active XDG variables override these defaults. To update, quit the launcher and replace the AppImage or extracted directory. Keep the XDG directories to retain your choices and saves. The launcher, library and core work offline with local game data and an already configured host. Optional setup is separate.
 
-Start with `--doctor`: every warning names its fix.
+### Backup and removal
 
-| Symptom | Cause and fix |
+Before upgrading, copy the consolidated `_SaveData` directory, any reference-runtime saves you use, and configuration profiles while games and the launcher are closed. Preserve the same XDG paths and game user identity. Keep an older verified AppImage for rollback. To remove desktop shortcuts use `--install-desktop --remove`; to remove managed system integration use `--uninstall-system` and `--prepare-system --revert` as applicable. Return to desktop before uninstalling a dedicated session. Do not delete the data directories unless you explicitly want to delete saves and settings.
+
+## Developer reference
+
+These controls are for testing and troubleshooting, not a list of mandatory environment variables. The runtime selector owns many effective values; a variable set manually can be ignored or replaced by the selected profile. Use **Developer Settings**, **Inspect configuration** and the startup log. An option supported by a reference executable is not necessarily implemented by the consolidated core.
+
+The release records 121 launcher setting IDs. In addition to library/profile settings, the UI covers screen resolution, HDR policy, fullscreen, FIFO/Mailbox/Immediate presentation, 30/60/120 virtual vblank, GPU choice, overlay, ray tracing, supported native GPU residency/mapping and queue controls, shader/readback options on applicable routes, reconstruction, frame generation, CPU affinity/nice, console language and user, keyboard/controller mapping, volume, vibration, microphone, patches and DLC paths. Unsupported options may be hidden or ignored for a selected title/backend.
+
+<details>
+<summary><strong>Advanced runtime strategy registry — all 42 entries</strong></summary>
+
+The following table is generated from the v0.1.0 `runtime-settings.json` registry. Baseline means the registry baseline, not a promise that every title starts with that value. A dash means no common baseline or no supported route declared. MastaG and Superkeka reference options remain scoped to supported engines. Experimental and measurement-only controls can regress stability.
+
+### APR and AMM asset streaming
+
+| Setting | Registry baseline | Allowed values | Registered backends / purpose |
+| --- | --- | --- | --- |
+| `KYTY_AMM_POOL_POLICY` | `dmoraza` | `dmoraza`, `mastag`, `superkeka-main`, `superkeka-dev` | **dmoraza** — Choose how the emulator reserves pages from the automatic memory pool. |
+| `KYTY_AMM_SKIP_RESERVED_UNMAP` | `0` | `0`, `1` | **dmoraza, mastag** — Skip only a fully reserved span; committed memory retains barriers. |
+| `KYTY_AMM_RENDERER_BATCH` | `0` | `0`, `1` | **dmoraza, mastag** — Batch disjoint direct-memory runs before releasing owners. |
+| `KYTY_AMM_SKIP_PRESENT_DRAIN` | `0` | `0`, `1` | **dmoraza, mastag** — Avoid unrelated host presentation drains on uncached native ranges. |
+| `KYTY_AMM_UNBIND_BATCH` | `1` | `0`, `1` | **dmoraza, mastag** — Coalesce adjacent memory owner unbinds. |
+| `KYTY_AMM_POOL_FIRST_FIT` | — | `0`, `1` | **dmoraza, mastag** — Use the original first-fit allocator on the MastaG reference core. |
+| `KYTY_AMM_FIRST_FIT` | — | `0`, `1` | **dmoraza, superkeka-dev** — Use first fit instead of block-aware best fit. |
+| `KYTY_APR_HOST_ARCHIVE` | — | `0`, `1` | **mastag** — MastaG’s host archive read path. The consolidated core has its own archive path. |
+| `KYTY_APR_ARCHIVE_CACHE` | `1` | `0`, `1` | **dmoraza, mastag** — Keep archive reader and block cache alive. |
+| `KYTY_APR_ARCHIVE_COPY_ONCE` | `1` | `0`, `1` | **dmoraza** — Avoid redundant staging copies. |
+| `KYTY_APR_LOOKAHEAD` | `2` | `0`, `1`, `2`, `3` | **dmoraza, mastag** — Starts reads before the game needs them. Mode 3 can also look past waits that are already satisfied. |
+| `KYTY_APR_FADVISE` | `random` | `normal`, `random`, `sequential` | **dmoraza, mastag, superkeka-dev** — Buffered file access advice. |
+| `KYTY_APR_READAHEAD_MB` | — | `0`, `8`, `16`, `32`, `64` | **None declared** — Optional APR read-ahead. |
+
+### CPU and scheduling
+
+| Setting | Registry baseline | Allowed values | Registered backends / purpose |
+| --- | --- | --- | --- |
+| `KYTY_EVENT_FLAG_WAKE_ALL` | — | `0`, `1` | **mastag** — MastaG compatibility experiment for event wake order. |
+| `KYTY_SAVEDATA_TRANSACTIONS` | — | `0`, `1` | **mastag** — MastaG transaction mode; do not disable for titles requiring rollback. |
+| `KYTYPS5_NO_SWAP` | `0` | `0`, `1` | **dmoraza, mastag, superkeka-main, superkeka-dev** — Requests a no-swap scope where supported. Gaming Mode uses its session’s memory policy. |
+
+### Diagnostics
+
+| Setting | Registry baseline | Allowed values | Registered backends / purpose |
+| --- | --- | --- | --- |
+| `KYTY_GEM_LOCK_STATS` | — | `0`, `1` | **mastag** — MastaG diagnostic lock timing. |
+| `KYTY_LOG_STREAMING_TIMING` | — | `0`, `1` | **mastag** — MastaG detailed APR/AMM timing. |
+| `KYTY_DIRECT_PRESENT_RGBA_TEST` | — | `0`, `1` | **mastag** — Measurement only; incorrect colors can result. |
+
+### Frame generation
+
+| Setting | Registry baseline | Allowed values | Registered backends / purpose |
+| --- | --- | --- | --- |
+| `KYTY_FRAMEGEN_HUDLESS` | — | `0`, `1` | **mastag** — MastaG A/B switch for HUD separation. |
+| `KYTY_FRAMEGEN_EDGE` | — | `0`, `1` | **dmoraza** — MastaG frame generation screen-edge correction. |
+| `KYTY_FRAMEGEN_PG` | — | `0`, `1` | **dmoraza** — Character and occluder correction. |
+| `KYTY_FRAMEGEN_STEADY` | — | `0`, `1` | **dmoraza** — Temporal shadow correction. |
+| `KYTY_FRAMEGEN_LOCAL` | — | `0`, `0.1,0.10,0.30`, `0.2,0.10,0.30`, `0.3,0.10,0.30`, `0.4,0.10,0.30`, `0.5,0.10,0.30`, `0.6,0.10,0.30`, `0.7,0.10,0.30`, `0.8,0.10,0.30`, `0.9,0.10,0.30`, `1,0.10,0.30` | **dmoraza** — Legacy combined correction strength and thresholds. |
+
+### GPU memory management
+
+| Setting | Registry baseline | Allowed values | Registered backends / purpose |
+| --- | --- | --- | --- |
+| `KYTY_NATIVE_GPU_PRESPLIT_EXACT` | `0` | `0`, `1` | **dmoraza, mastag** — Presplit partial PRT mappings before replacing them. |
+| `KYTY_NATIVE_GPU_PRETOUCH` | — | `0`, `1` | **mastag** — Experimental resident-page touch worker; no proven gameplay gain. |
+| `KYTY_NATIVE_GPU_PREP_THREAD` | — | `0`, `1` | **mastag** — Experimental look-ahead translator; upstream observed a stall. |
+| `KYTY_NATIVE_GPU_FLUSH_FIRST` | — | `0`, `1` | **mastag** — Experimental earlier graphics delivery. |
+| `KYTY_NATIVE_GPU_FLUSH_EACH` | — | `0`, `1` | **mastag** — Experimental additional submissions. |
+| `KYTY_NATIVE_GPU_GARLIC` | `0` | `0`, `1` | **dmoraza, mastag** — Experimental GPU-only memory policy; upstream rejected for GTA VI. |
+| `KYTY_NATIVE_GPU_KERNEL_PRT_REMAINDER` | `0` | `0`, `1` | **dmoraza, mastag** — Experimental kernel-aware partial-unmap path. |
+| `KYTY_NATIVE_GPU_PRETOUCH_KB` | — | `16`, `32`, `64`, `128`, `256` | **mastag** — Size of MastaG's experimental pretouch request. |
+
+### GPU synchronization
+
+| Setting | Registry baseline | Allowed values | Registered backends / purpose |
+| --- | --- | --- | --- |
+| `KYTY_NATIVE_GPU_STREAM_VM_RENEW` | `0` | `0`, `1` | **dmoraza, mastag** — Close the stream when the GPU mapping generation changes. |
+| `KYTY_NATIVE_GPU_VA_DEFER` | `0` | `0`, `1` | **dmoraza, mastag** — Publish VA mappings with deferred synchronization; may regress stability. |
+| `KYTY_NATIVE_GPU_VA_EXPLICIT` | `1` | `0`, `1` | **dmoraza, mastag, superkeka-main, superkeka-dev** — Request explicit synchronization where the driver supports it. |
+| `KYTY_NATIVE_GPU_VA2` | `1` | `0`, `1` | **dmoraza, superkeka-dev** — Request native capability probe for Valve's array ioctl. |
+| `KYTY_NATIVE_GPU_VA_BATCH` | — | `0`, `1` | **mastag** — Share a flush across consecutive AMM mappings using kernel patch 0032. |
+| `KYTY_NATIVE_GPU_VM_COMPLETION` | — | `0`, `1` | **mastag** — Alternative VM completion tracking. |
+| `KYTY_NATIVE_GPU_VM_UNLOCKED_WAIT` | — | `0`, `1` | **mastag** — Alternative lock-release protocol while waiting for VM updates. |
+| `KYTY_NATIVE_GPU_PRT_STRICT_FENCE` | — | `0`, `1` | **mastag** — Alternate PRT fence policy. |
+
+### Presentation and frame pacing
+
+| Setting | Registry baseline | Allowed values | Registered backends / purpose |
+| --- | --- | --- | --- |
+| `KYTY_FLIP_RATE` | — | `0`, `1`, `2` | **mastag** — MastaG guest override: every vblank, every second, every third. |
+| `KYTY_VIDEO_OUT_RESOLUTION` | — | `1080`, `4k` | **mastag** — MastaG override of the reported display resolution; not a reconstruction preset. |
+
+</details>
+
+### Kernel capability evidence
+
+AMDGPU GEM_VA explicit synchronization, deferred mapping completion, PRT remainder handling, GEM_VA2 arrays and deferred TLB batching are distinct features. `GEM_VA2` can reduce ioctl overhead only if a compatible implementation actually completes the operations and publishes the required fences. It is not equivalent to raising GPU clocks or using ACB compute queues. The compatibility profile disables VA2/defer requests; other profiles probe support. The current 0.1.0 smoke test logged `VA_DEFER=0`, `GEM_VA2=0` and an EOP event-creation failure, while graphics still started. No unsupported kernel patch is required to reproduce that test. Valve GEM_VA2 backport research remains separate future work.
+
+For reproducible comparisons, use the same title/build, save/scene, graphics options, clocks, compositor, storage and archive, change one setting at a time, and record rendered FPS, displayed FPS, frame-time percentiles, memory, streaming behavior and errors. A frame-generation number alone is not a renderer performance result.
+
+## Build, source and validation
+
+This release packages the Beta 16 consolidated development line and includes several preserved compatibility/reference executables. The release tag points to `5a15cd93208643ce134f4a51b8f3031fcfff3fe0`. The [source-and-build-records attachment](https://github.com/dmorazasanchez/KytyPS5-Native---BC-250-HelixSR-/releases/download/v0.1.0/KytyPS5-Native-BC-250-0.1.0-source-and-build-records.tar.gz) contains source snapshots, patches, earlier source archives, pinned submodule source trees, incremental build commands and input hashes. The compatibility relink reproduced its shipped SHA-256 exactly; eight modified objects matched byte-for-byte, and two historical-source checks matched after stripping debug metadata. A complete independently reproducible clean build of every inherited object or third-party binary has not been established.
+
+To build the consolidated code from the release tag, clone the repository, check out `v0.1.0`, initialize its Git submodules, install CMake/Ninja, Clang or GCC, Vulkan, XCB, LZ4 and other development dependencies, and use the following build guide commands:
+
+```bash
+git clone https://github.com/dmorazasanchez/KytyPS5-Native---BC-250-HelixSR-.git
+cd KytyPS5-Native---BC-250-HelixSR-
+git checkout v0.1.0
+git submodule update --init --recursive
+cmake -S . -B build-fast -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DKYTY_ZARCHIVE_LZ4=ON -DKYTY_ZARCHIVE_FAST=ON -DKYTY_PORTABLE_LIBM=ON
+cmake --build build-fast --target kyty_emulator archive_file_tests
+cmake -S . -B build-serial -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DKYTY_ZARCHIVE_LZ4=ON -DKYTY_ZARCHIVE_FAST=OFF -DKYTY_PORTABLE_LIBM=ON
+cmake --build build-serial --target kyty_emulator archive_file_tests
+dotnet publish beta/launcher/src/KytyPS5.Launcher/KytyPS5.Launcher.csproj \
+  -c Release -r linux-x64 --self-contained false -o launcher-publish
+```
+
+The launcher uses .NET SDK 10. The optional HLX helper is under [`beta/hlx-helper`](https://github.com/dmorazasanchez/KytyPS5-Native---BC-250-HelixSR-/tree/v0.1.0/beta/hlx-helper); building it needs the separately supplied vendor SDK headers described by its build script. The GPU helper source is under [`tools/bc250-lodhw`](https://github.com/dmorazasanchez/KytyPS5-Native---BC-250-HelixSR-/tree/v0.1.0/tools/bc250-lodhw). The package staging and verification tools live under [`beta/packaging`](https://github.com/dmorazasanchez/KytyPS5-Native---BC-250-HelixSR-/tree/v0.1.0/beta/packaging). See the [release build guide](https://github.com/dmorazasanchez/KytyPS5-Native---BC-250-HelixSR-/releases/download/v0.1.0/RELEASE-BUILD.md) for staging a validated AppDir and packaging it. These source-build instructions are not a claim that a fresh build will exactly reproduce every shipped executable.
+
+### Validation results
+
+| Test | Result |
 | --- | --- |
-| Black screen or endless loading, Ghost of Yōtei log shows `refused, unknown packet op 0x22` | The amdgpu options are not active. `--prepare-system`, reboot, `--prepare-system --status`. |
-| Large game stops while loading | GTT below 14 GiB: same fix. |
-| `GPU helper socket` FAIL in `--doctor` | `--prepare-system` (it installs the helper), or `systemctl status kyty-lodhw.service`. |
-| `Compute units >= 36` or `Patched BC-250 amdgpu` FAIL in `--doctor` | Install the [patched amdgpu](#required-patched-amdgpu-all-compute-units), run `--prepare-system`, reboot. |
-| Frame generation never turns on | Not enough free RAM. Play in PS5 Minimal Mode, close other apps, use the Quality preset (not Dynamic), and check `--doctor` for the patched amdgpu. |
-| HLX upscaling "stopped" | The system ran out of memory; same as above. Select the upscaler again to retry. |
-| Upscaling costs more ms than expected | No GPU governor; the GPU stays near 1500 MHz. |
-| Lossless Scaling does nothing | `Lossless.dll` not found: install Lossless Scaling from Steam or use `--setup-lossless`. |
-| Minimal Mode screen stays black | Ctrl+Alt+F4, log in, `sudo /var/lib/kyty-beta-system/session/ps5-minimal-control desktop`. |
-| The AppImage does not start | FUSE missing: use the `.tar.gz`. glibc older than 2.38: update the system. |
+| Launcher configuration | 189 checks passed, 121 setting IDs retained. |
+| Distribution | AppImage FUSE, extract-and-run and extracted TAR each passed the launcher suite; 4,501 regular-file hashes compared. |
+| Archive playback | Synthetic standard ZAR and KYL4 fixtures, raw/compressed blocks, nested roots and Unicode; fast/serial extracted bytes matched. |
+| UI | 1080p, 1440p, 4K; 78 general checks and 115 correction-fixture checks, Yōtei suite 95, correction controls 11, keyboard/controller 39. |
+| Isolation | Different UID/HOME, read-only relocated bundle, spaces/Unicode paths and no network; synthetic startup and writable XDG state checked. |
+| Gamescope | Headless session launch and DualSense discovery; supervised close-on-play/reopen handoff tested with a stub. |
+| HelixSR | Official ZIP digest accepted; mismatched input rejected. Actual Vulkan Model E network subsequently ran at 1080p→4K on BC-250. |
+| GTA VI | Approximately 70-second isolated startup smoke test followed by requested shutdown; no extended performance claim. |
+| Provenance | Compatibility link identical; historical source and build records attached. |
 
-**Reporting a problem:** run `--collect-report`. It saves a local report (system, GPU options, recent logs) for you to
-review; nothing is uploaded. Open an issue with it, your system and version, the game and its version, the upscaler
-and frame-generation choices, and whether it also happens with frame generation off. Never attach games, keys or
-save files.
+**Not established:** extended commercial-game compatibility for 0.1.0, sustained frame interpolation, HDR/VRR stability, cross-distribution validation or identical clean-build reproducibility for all inherited components. See [VALIDATION.md](https://github.com/dmorazasanchez/KytyPS5-Native---BC-250-HelixSR-/releases/download/v0.1.0/VALIDATION.md), [SOURCE-PROVENANCE.md](https://github.com/dmorazasanchez/KytyPS5-Native---BC-250-HelixSR-/releases/download/v0.1.0/SOURCE-PROVENANCE.md), [BUILD-MANIFEST.json](https://github.com/dmorazasanchez/KytyPS5-Native---BC-250-HelixSR-/releases/download/v0.1.0/BUILD-MANIFEST.json) and [ELF-ABI.json](https://github.com/dmorazasanchez/KytyPS5-Native---BC-250-HelixSR-/releases/download/v0.1.0/ELF-ABI.json) for the recorded evidence.
 
 ## Credits and licenses
 
-> **This is a community fork, not an independent reimplementation.**
->
-> - **[Superkeka — KytyPS5-Native](https://github.com/superkeka/KytyPS5-Native)** is the main upstream project: the
->   native BC-250 emulator, its GPU work and the amdgpu patch belong to Superkeka and the upstream contributors.
-> - **[KytyPS5](https://github.com/KytyPS5/KytyPS5)** is the original emulator it descends from.
-> - **[Lonewolf — HelixSR](https://github.com/lonewolf0622/HelixSR)** created HelixSR (HLX FSR 4 and HLX DLSS). This
->   package redistributes the complete, unmodified official HelixSR 3.4.1 release free of charge, as its license
->   allows; this fork does not claim authorship of it.
-> - **[Eugenio Segala — MAKO](https://github.com/eugeniosegala/MAKO)**: MAKO Renderer 4.6.0 (GPL-3.0-or-later),
->   bundled unmodified for Lossless Scaling frame generation. It contains no Lossless Scaling.
-> - The controller-first launcher is based on the SharpEmu frontend.
+> **This is a community fork, not an independent emulator.** The original authors retain credit for their work.
 
-This fork adds the packaging, launcher integration, system preparation, Minimal Mode session and BC-250 fixes. The
-emulator is GPL-2.0 ([LICENSE](LICENSE)); [Kyty MIT notice](LICENSES/Kyty-MIT.txt). Bundled third-party licenses are
-in the package's `licenses/` folder ([THIRD-PARTY](beta/packaging/THIRD-PARTY.md), [source notes](beta/SOURCE.md)).
-Not included: games, firmware, Lossless Scaling, NVIDIA's DLSS (HLX DLSS is built from it on your PC), and NVIDIA NGX
-SDK headers (needed only to rebuild the HLX helper).
+| Contributor / project | Contribution |
+| --- | --- |
+| [Superkeka — KytyPS5-Native](https://github.com/superkeka/KytyPS5-Native) | Main native upstream, BC-250 GPU emulation and foundational native-driver work. |
+| [MastaG — KytyPS5-Native](https://github.com/MastaG/KytyPS5-Native) · [BC-250 kernel](https://github.com/MastaG/linux-cachyos-bc250) | BC-250 driver, memory/streaming, audio/controller and frame-generation contributions integrated or exposed for comparison. |
+| [Lonewolf0622 — HelixSR](https://github.com/lonewolf0622/HelixSR) | Original HelixSR project and reconstruction technology; optional local import, not authored by this fork. |
+| [Original Kyty](https://github.com/InoriRus/Kyty) · [KytyPS5](https://github.com/KytyPS5/KytyPS5) | Original codebase and contributors, including nmzik and the wider upstream development community. |
+| [Exzap — ZArchive](https://github.com/Exzap/ZArchive) | Archive format and reader foundation; Zstandard and LZ4 projects supply compression libraries. |
+| [AMD FidelityFX](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) | FSR 3.1 SDK foundation; adapted frame-generation integration. |
+| [Eugenio Segala — MAKO](https://github.com/eugeniosegala/MAKO) | MAKO presentation layer for the optional user-supplied Lossless Scaling path. |
+| SharpEmu frontend | Foundation for the controller-first launcher adaptation. |
+| Valve, Natalie Vock, AMDGPU/DRM and Linux community | Kernel and synchronization work; current GEM_VA2 backport investigation is not a shipped feature. |
+
+The fork integrates packaging, launcher work, native and temporal-rendering improvements and selected upstream contributions. The **Tributes & Credits** page contains the original three offline odes for Superkeka, MastaG and Lonewolf. All upstream authorship and licenses remain with their respective projects.
+
+Native emulator: [GPL-2.0-only](https://github.com/dmorazasanchez/KytyPS5-Native---BC-250-HelixSR-/blob/v0.1.0/LICENSE), with [original Kyty MIT notices](https://github.com/dmorazasanchez/KytyPS5-Native---BC-250-HelixSR-/blob/v0.1.0/LICENSES/Kyty-MIT.txt). Launcher adaptation: GPL-2.0-or-later. Other components retain their own licenses (including MAKO GPL-3.0-or-later and the MIT HLX IPC helper). See [third-party notices](https://github.com/dmorazasanchez/KytyPS5-Native---BC-250-HelixSR-/blob/v0.1.0/beta/packaging/THIRD-PARTY.md) and the bundled license directory. The optional HelixSR ZIP, Proton, generated DLSS network, vendor SDK headers and commercial Lossless Scaling DLL are not part of the 0.1.0 download. See the attached source/build records for historical sources and dependency attribution.
+
+## Original upstream gallery and documentation
 
 <details>
-<summary>Original upstream README and build instructions</summary>
+<summary>Original upstream README, screenshots and historical build instructions</summary>
+
+> Historical upstream documentation retained for attribution and reference. For this fork’s 0.1.0 installation and current requirements, use the sections above.
 
 # KytyPS5-Native
 
