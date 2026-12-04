@@ -9988,7 +9988,72 @@ void ShadowNoteDcbSubmit() {
 	Shadow::Instance().NoteGuestDcb();
 }
 
+// KYTY_FRAME_TIMES=<file> (or =1 for frametimes.csv in the working directory): every flip's time and interval,
+// one buffered line each, and "[frame-stats]" every 10 s (flips, fps, interval p50/p95/p99/max, share over 33.4 and
+// 37 ms). Independent of KYTY_NATIVE_GPU_FLIP_STATS/FLIP_TRACE (which take the shadow's lock every flip and, for
+// the trace, need FLIP_STATS too): no lock but its own, no per-flip syscalls besides the buffered write. With native
+// frame generation on, these are the title's flips (before generated frames).
+static void FrameTimesRecord() {
+	static const char* const path = [] {
+		const char* v = std::getenv("KYTY_FRAME_TIMES");
+		return (v == nullptr || v[0] == '\0' || std::strcmp(v, "0") == 0) ? nullptr : (std::strcmp(v, "1") == 0 ? "frametimes.csv" : v);
+	}();
+	if (path == nullptr) {
+		return;
+	}
+	static std::mutex          mutex;
+	static std::FILE*          file = nullptr;
+	static bool                failed = false;
+	static double              t0 = 0, last = 0, window_t0 = 0;
+	static std::vector<double> window;
+	std::lock_guard<std::mutex> lock(mutex);
+	const double                now = NowSecShadow();
+	if (file == nullptr && !failed) {
+		file = std::fopen(path, "w");
+		if (file == nullptr) {
+			failed = true;
+			std::fprintf(stderr, "[frame-stats] cannot write %s\n", path);
+		} else {
+			static char buffer[1 << 16];
+			std::setvbuf(file, buffer, _IOFBF, sizeof(buffer));
+			std::fprintf(file, "flip_t_s,interval_ms\n");
+			std::fprintf(stderr, "[frame-stats] writing %s\n", path);
+		}
+	}
+	if (t0 == 0) {
+		t0 = window_t0 = last = now;
+		return;
+	}
+	const double ms = (now - last) * 1e3;
+	last            = now;
+	if (file != nullptr) {
+		std::fprintf(file, "%.4f,%.3f\n", now - t0, ms);
+	}
+	window.push_back(ms);
+	if (now - window_t0 >= 10.0 && !window.empty()) {
+		std::vector<double> s = window;
+		std::sort(s.begin(), s.end());
+		const auto   q     = [&](double p) { return s[std::min(s.size() - 1, static_cast<size_t>(p * static_cast<double>(s.size() - 1) + 0.5))]; };
+		const double span  = now - window_t0;
+		size_t       over33 = 0, over37 = 0;
+		for (const double x: s) {
+			over33 += x > 33.4 ? 1 : 0;
+			over37 += x > 37.0 ? 1 : 0;
+		}
+		std::fprintf(stderr, "[frame-stats] %.1fs flips %zu fps %.1f interval p50 %.1f p95 %.1f p99 %.1f max %.1f ms; >33.4 ms %.1f%%; >37 ms %.1f%%\n",
+		             span, s.size(), static_cast<double>(s.size()) / span, q(0.5), q(0.95), q(0.99), s.back(),
+		             100.0 * static_cast<double>(over33) / static_cast<double>(s.size()),
+		             100.0 * static_cast<double>(over37) / static_cast<double>(s.size()));
+		if (file != nullptr) {
+			std::fflush(file);
+		}
+		window.clear();
+		window_t0 = now;
+	}
+}
+
 void ShadowFlipStats(double present_seconds) {
+	FrameTimesRecord();
 	static const bool on = EnvOn("KYTY_NATIVE_GPU_FLIP_STATS");
 	if (AuditOn()) {
 		g_audit_flip.fetch_add(1, std::memory_order_relaxed); // every flip, for KYTY_NATIVE_GPU_AUDIT's records

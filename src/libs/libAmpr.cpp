@@ -1670,6 +1670,51 @@ static void U1NoteSubmit(const std::vector<CommandBufferState::Command>& command
 	g_u1.runs_per_submit.Add(runs);
 }
 
+// A counter the BC-250 amdgpu exports as a module parameter; -1 when this kernel has none.
+static int64_t U1KernelCounter(const char* name) {
+	char path[128];
+	std::snprintf(path, sizeof(path), "/sys/module/amdgpu/parameters/%s", name);
+	FILE* f = std::fopen(path, "re");
+	if (f == nullptr) {
+		return -1;
+	}
+	long long v = -1;
+	if (std::fscanf(f, "%lld", &v) != 1) {
+		v = -1;
+	}
+	std::fclose(f);
+	return v;
+}
+
+// "[u1-kernel]": per-second rates of the kernel's counters (all processes): page-table jobs (SDMA jobs or CPU
+// commits), TLB flushes, GEM_VA2 ioctls/ops/refusals/fallbacks, K1 in-place REPLACEs. n/a: not in this kernel.
+static void U1KernelCountersLine(double span, bool first) {
+	static const char* const names[] = {"bc250_pt_jobs",         "bc250_tlb_flushes",   "bc250_va2_ioctls",
+	                                    "bc250_va2_ops",         "bc250_va2_rejected",  "bc250_va2_fallbacks",
+	                                    "bc250_replace_inplace_count"};
+	static const char* const labels[] = {"pt-jobs", "tlb-flushes", "va2-ioctls", "va2-ops", "va2-refused", "va2-fallbacks",
+	                                     "k1-inplace"};
+	constexpr size_t         kN       = sizeof(names) / sizeof(names[0]);
+	static int64_t           prev[kN];
+	char                     line[600];
+	int                      o = std::snprintf(line, sizeof(line), "[u1-kernel] %.1fs", span);
+	for (size_t i = 0; i < kN; i++) {
+		const int64_t v = U1KernelCounter(names[i]);
+		if (!first && o >= 0 && static_cast<size_t>(o) < sizeof(line)) {
+			if (v < 0 || prev[i] < 0) {
+				o += std::snprintf(line + o, sizeof(line) - static_cast<size_t>(o), " %s n/a;", labels[i]);
+			} else {
+				o += std::snprintf(line + o, sizeof(line) - static_cast<size_t>(o), " %s %.0f/s;", labels[i],
+				                   static_cast<double>(v - prev[i]) / span);
+			}
+		}
+		prev[i] = v;
+	}
+	if (!first) {
+		std::fprintf(stderr, "%s\n", line);
+	}
+}
+
 // From the AMM worker, unlocked: one line per 10 s.
 static void U1StatsMaybePrint() {
 	static double   since = 0, cpu_thread0 = 0, cpu_proc0 = 0;
@@ -1688,6 +1733,7 @@ static void U1StatsMaybePrint() {
 		since       = now;
 		cpu_thread0 = cpu_thread;
 		cpu_proc0   = cpu_proc;
+		U1KernelCountersLine(0.0, true);
 		return;
 	}
 	const double span = now - since;
@@ -1728,6 +1774,7 @@ static void U1StatsMaybePrint() {
 	cnt("maps/batch", g_u1.batch_maps);
 	put(" cpu amm-thread %.1f%% process %.2f cores", (cpu_thread - cpu_thread0) * 100.0 / span, (cpu_proc - cpu_proc0) / span);
 	std::fprintf(stderr, "%s\n", line);
+	U1KernelCountersLine(span, false);
 	since       = now;
 	cpu_thread0 = cpu_thread;
 	cpu_proc0   = cpu_proc;

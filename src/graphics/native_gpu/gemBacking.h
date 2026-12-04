@@ -480,8 +480,9 @@ public:
 
 	~GemBacking() {
 		if (m_va2) {
-			std::fprintf(stderr, "GemBacking: GEM_VA2: %llu ops in %llu ioctls\n", static_cast<unsigned long long>(m_va2_ops),
-			             static_cast<unsigned long long>(m_va2_calls));
+			std::fprintf(stderr, "GemBacking: GEM_VA2: %llu ops in %llu ioctls, %llu refused batches re-sent as GEM_VA\n",
+			             static_cast<unsigned long long>(m_va2_ops), static_cast<unsigned long long>(m_va2_calls),
+			             static_cast<unsigned long long>(m_va2_replays));
 		}
 		if (PrtNetOnUnlocked()) {
 			std::fprintf(stderr, "GemBacking: PRT net: %llu pre-splits, %llu unmaps left PRT\n",
@@ -627,20 +628,31 @@ public:
 	[[nodiscard]] static bool BindBatchOpen() { return t_bind_batch.active; }
 	bool EndBindBatch() {
 		auto& b  = t_bind_batch;
-		b.active = false;
-		if (b.items.empty()) {
-			b.point = 0;
-			return true;
-		}
+		b.active = false; // before the flush: VaHeld() is false from here on
 		std::vector<BindBatchItem> items;
 		items.swap(b.items);
-		const uint64_t point = b.point;
-		b.point              = 0;
-		bool stale           = false;
+		b.point = 0;
+		// U1+GEM_VA2: the ops this thread held (binds and unbinds) go out now, as one GEM_VA2 (or re-sent one GEM_VA
+		// each when the kernel refused the batch). Another thread may already have flushed them with its own ops:
+		// either way the latest point covers them (the page-table jobs run in order).
+		uint64_t point     = 0;
+		bool     issued_ok = true;
+		{
+			std::lock_guard<std::mutex> lock(m_lock);
+			if (!m_va_batch.empty()) {
+				issued_ok = FlushVaBatch() == 0;
+				MarkVaStale(); // the held unbinds replaced GPU-mapped ranges: as UnbindView does when it issues them
+			}
+			point = m_va_point;
+		}
+		if (items.empty()) {
+			return issued_ok;
+		}
+		bool stale = false;
 		for (const auto& i: items) {
 			stale = stale || i.stale;
 		}
-		const bool                  landed = WaitVaUpdates(2000, point);
+		const bool                  landed = issued_ok && WaitVaUpdates(2000, point);
 		std::lock_guard<std::mutex> lock(m_lock);
 		if (landed && stale) {
 			MarkVaStale();
@@ -719,7 +731,8 @@ public:
 		const bool     deferred = ok && va_sync.defer && m_va_defer && point != va_sync.start;
 		// U1: the wait (and the publication after it) moves to EndBindBatch(). The view is already recorded as
 		// GPU-bound with bind_gen, exactly as during the unlocked wait below.
-		if (ok && t_bind_batch.active && !m_va_defer && m_va_syncobj != 0 && point != va_sync.start) {
+		// With GEM_VA2 the bind's ops may still be queued (held to EndBindBatch): nothing issued yet, point unchanged.
+		if (ok && t_bind_batch.active && !m_va_defer && m_va_syncobj != 0 && (point != va_sync.start || !m_va_batch.empty())) {
 			va_sync.Cancel();
 			t_bind_batch.items.push_back({vaddr, size, offset, bind_gen, over_prt || replaced_gpu});
 			t_bind_batch.point = std::max(t_bind_batch.point, point);
@@ -2066,24 +2079,48 @@ private:
 		InitVaExplicit();
 	}
 
-	// GEM_VA2 (KYTY_NATIVE_GPU_VA2=0 turns it off) on a 7.3 kernel with amdgpu 3.66 or later, where Valve's SteamOS
-	// kernel has it at 0x1B: probed with a 2-op PRT REPLACE batch on InitVaTimeline's address, verifying timeline fence
-	// completion before enabling, then cleared.
+	// The BC-250 GEM_VA2 kernel's capability markers: amdgpu.bc250_va2_abi (semantics version, read-only) and
+	// amdgpu.bc250_va2 (the switch). -1 when the parameter does not exist (any other kernel).
+	static int ReadAmdgpuIntParam(const char* name) {
+		char path[128];
+		std::snprintf(path, sizeof(path), "/sys/module/amdgpu/parameters/%s", name);
+		FILE* f = std::fopen(path, "re");
+		if (f == nullptr) {
+			return -1;
+		}
+		int v = -1;
+		if (std::fscanf(f, "%d", &v) != 1) {
+			v = -1;
+		}
+		std::fclose(f);
+		return v;
+	}
+	static constexpr int kVa2Abi = 1; // the semantics this code relies on (see the kernel's amdgpu_bc250_va2.h)
+
+	// GEM_VA2, opt-in (KYTY_NATIVE_GPU_VA2=1), on a 7.3 kernel whose amdgpu reports bc250_va2_abi == 1 and
+	// bc250_va2 == 1: the BC-250 implementation at 0x1B (MAP/REPLACE of always-valid buffers and PRT, the batch
+	// validated before anything changes, one page-table update per batch). No DRM version check: the version does
+	// not say which GEM_VA2 semantics a kernel has. Probed with a 2-op PRT REPLACE batch on InitVaTimeline's
+	// address, verifying the timeline fence before enabling, then cleared.
 	void InitVa2() {
-		const char* off  = std::getenv("KYTY_NATIVE_GPU_VA2");
+		const char* on   = std::getenv("KYTY_NATIVE_GPU_VA2");
 		const char* expl = std::getenv("KYTY_NATIVE_GPU_VA_EXPLICIT");
-		if ((off != nullptr && off[0] == '0') || (expl != nullptr && expl[0] == '0') || !AlwaysValidWanted()) {
+		if (on == nullptr || on[0] != '1' || (expl != nullptr && expl[0] == '0') || !AlwaysValidWanted()) {
 			return;
 		}
 		struct utsname u {};
-		struct drm_version ver {};
-		if (::uname(&u) != 0 || std::strncmp(u.release, "7.3.", 4) != 0 || Ioctl(DRM_IOCTL_VERSION, &ver) != 0 ||
-		    ver.version_major != 3 || ver.version_minor < 66) {
+		const int      abi = ReadAmdgpuIntParam("bc250_va2_abi");
+		const int      sw  = ReadAmdgpuIntParam("bc250_va2");
+		if (::uname(&u) != 0 || std::strncmp(u.release, "7.3.", 4) != 0 || abi != kVa2Abi || sw != 1) {
+			std::fprintf(stderr, "GemBacking: GEM_VA2 not used (kernel %s, bc250_va2_abi=%d, bc250_va2=%d; needs 7.3.*, %d, 1)\n",
+			             u.release, abi, sw, kVa2Abi);
 			return;
 		}
 		if (m_va_syncobj == 0) {
 			return;
 		}
+		struct drm_version ver {};
+		(void)Ioctl(DRM_IOCTL_VERSION, &ver); // for the log line only
 		GemVaMapping maps[2] {{0, AMDGPU_VA_OP_REPLACE, AMDGPU_VM_PAGE_PRT, 0, kVaProbeAddress, 0, 0x1000},
 		                      {0, AMDGPU_VA_OP_REPLACE, AMDGPU_VM_PAGE_PRT, 0, kVaProbeAddress + 0x1000, 0, 0x1000}};
 		const uint64_t point = m_va_point + 1;
@@ -2098,6 +2135,8 @@ private:
 		if (rc == 0) {
 			m_va_point = point;
 			landed     = WaitVaUpdates(200);
+		} else if (rc == -EIO) {
+			m_va_point = point; // committed: the kernel signalled the point; never reuse it
 		}
 		const bool cleared = VaOp(AMDGPU_VA_OP_CLEAR, 0, kVaProbeAddress, 0, 0x2000) == 0 && WaitVaUpdates(200);
 		m_va2              = landed && cleared;
@@ -2285,10 +2324,12 @@ private:
 	};
 	static_assert(sizeof(GemVaTimeline) == 64 && sizeof(drm_amdgpu_gem_va) <= sizeof(GemVaTimeline));
 
-	// Valve's AMDGPU_GEM_VA2 (SteamOS 7.3, amdgpu 3.66): an array of VA ops in one ioctl, whose page-table updates go
-	// to the SDMA as one submission with one fence, and unmaps of always-valid buffers and PRT synced explicitly, as
-	// AMDGPU_VM_EXPLICIT_SYNC asks of GEM_VA. Valve declares the ioctl with drm_amdgpu_gem_va's size (DRM matches the
-	// number only). 0x1B is AMDGPU_UALINK_HANDLE from Linux 7.4 on: InitVa2 only probes a 7.3 kernel.
+	// AMDGPU_GEM_VA2 request layout (Natalie Vock's series, as in Valve's SteamOS 7.3) at 0x1B, as the BC-250 7.3
+	// kernel implements it (bc250_va2_abi 1): an array of MAP/REPLACE ops in one ioctl, validated as a whole before
+	// any change, written with one page-table update and one TLB flush, one timeline point for the batch. Errors:
+	// anything but -EIO means nothing was applied and the point was not signalled; -EIO means the batch was applied
+	// but not all page tables could be written: fatal. 0x1B is AMDGPU_UALINK_HANDLE from Linux 7.4 on: InitVa2 only
+	// probes a 7.3 kernel that reports the ABI.
 	struct GemVaMapping {
 		uint32_t handle;
 		uint32_t operation;
@@ -2310,11 +2351,14 @@ private:
 		uint64_t timeline_points_out;
 	};
 	static_assert(sizeof(GemVaMapping) == 40 && sizeof(GemVa2) == 56);
-	static constexpr unsigned long kIoctlGemVa2 = DRM_IOW(DRM_COMMAND_BASE + 0x1B, GemVaTimeline);
+	// Encoded with the request's own size (56 bytes): the kernel copies exactly the object.
+	static constexpr unsigned long kIoctlGemVa2 = DRM_IOW(DRM_COMMAND_BASE + 0x1B, GemVa2);
+	static constexpr size_t        kVa2MaxOps   = 512; // the kernel takes up to 1024 per call
 
 	// In a mapping call: the REPLACE and MAP VaOps until it ends (or Flush) go out as one GEM_VA2. Without GEM_VA2 each
 	// VaOp goes out at once, as before. Declared after the call's VaSync, so it flushes before VaSync waits. Any other
-	// VaOp flushes what is queued first, so the kernel sees the ops in their order.
+	// VaOp flushes what is queued first, so the kernel sees the ops in their order. Inside a U1 bind batch of the
+	// calling thread (BeginBindBatch) the queued ops are held across mapping calls until EndBindBatch (U1+GEM_VA2).
 	struct VaBatch {
 		const GemBacking& g;
 		bool              on = true;
@@ -2325,7 +2369,7 @@ private:
 				return 0;
 			}
 			on = false;
-			return --g.m_va_batch_depth == 0 ? g.FlushVaBatch() : 0;
+			return --g.m_va_batch_depth == 0 && !g.VaHeld() ? g.FlushVaBatch() : 0;
 		}
 		VaBatch(const VaBatch&)            = delete;
 		VaBatch& operator=(const VaBatch&) = delete;
@@ -2340,7 +2384,10 @@ private:
 				m_va_trace->push_back({op, handle, vaddr, size, page_flags});
 			}
 			m_va_batch.push_back({handle, op, page_flags, 0, vaddr, offset_in_bo, size});
-			return m_va_batch_depth == 0 ? FlushVaBatch() : 0;
+			if (m_va_batch.size() >= kVa2MaxOps) {
+				return FlushVaBatch();
+			}
+			return m_va_batch_depth == 0 && !VaHeld() ? FlushVaBatch() : 0;
 		}
 		if (!m_va_batch.empty()) {
 			if (const int rc = FlushVaBatch(); rc != 0) {
@@ -2352,6 +2399,12 @@ private:
 				return split;
 			}
 		}
+		return IssueGemVa(op, handle, vaddr, offset_in_bo, size, page_flags);
+	}
+
+	// One legacy GEM_VA ioctl with the next timeline point, exactly as given (no pre-split, no batching).
+	int IssueGemVa(uint32_t op, uint32_t handle, uint64_t vaddr, uint64_t offset_in_bo, uint64_t size,
+	               uint32_t page_flags) const {
 		// KYTY_AMM_STATS=1: GEM_VA ioctls by op (MAP 1, UNMAP 2, CLEAR 3, REPLACE 4), with the AMM's own stats.
 		static const bool va_stats = [] {
 			const char* e = std::getenv("KYTY_AMM_STATS");
@@ -2457,14 +2510,37 @@ private:
 			for (const auto& m: m_va_batch) {
 				TrackPrtPiecesUnlocked(m.operation, m.handle, m.va, m.map_size, m.flags);
 			}
-		} else {
-			std::fprintf(stderr, "GemBacking: GEM_VA2 of %zu ops from 0x%llx (+0x%llx) failed: %s\n", m_va_batch.size(),
-			             static_cast<unsigned long long>(m_va_batch.front().va),
-			             static_cast<unsigned long long>(m_va_batch.front().map_size), std::strerror(-r));
+			m_va_batch.clear();
+			return 0;
 		}
-		m_va_batch.clear();
-		return r;
+		std::fprintf(stderr, "GemBacking: GEM_VA2 of %zu ops from 0x%llx (+0x%llx) failed: %s\n", m_va_batch.size(),
+		             static_cast<unsigned long long>(m_va_batch.front().va),
+		             static_cast<unsigned long long>(m_va_batch.front().map_size), std::strerror(-r));
+		if (r == -EIO) {
+			// Applied, but some page tables were not written: the VM no longer matches what the batch promised.
+			// The kernel signalled the point; consume it and stop before anything can use these mappings.
+			if (m_va_syncobj != 0) {
+				m_va_point = point;
+			}
+			m_va_batch.clear();
+			MappingPublicationFailed("GEM_VA2 batch applied but not completely written (-EIO)");
+		}
+		// Not applied (the kernel validates the whole batch first and leaves the point unsignalled): the same ops,
+		// in order, one GEM_VA each, each with its own point. -EBUSY is the expected one (a replaced mapping that
+		// needs implicit sync, or an evicted VM); -EOPNOTSUPP if amdgpu.bc250_va2 was switched off meanwhile.
+		m_va2_replays++;
+		std::vector<GemVaMapping> ops;
+		ops.swap(m_va_batch);
+		for (const auto& m: ops) {
+			if (const int rc = IssueGemVa(m.operation, m.handle, m.va, m.offset_in_bo, m.map_size, m.flags); rc != 0) {
+				return rc; // as a failed GEM_VA without GEM_VA2: the caller's mapping call fails closed
+			}
+		}
+		return 0;
 	}
+
+	// U1+GEM_VA2: whether this thread holds its queued GEM_VA2 ops until EndBindBatch.
+	[[nodiscard]] bool VaHeld() const { return m_va2 && t_bind_batch.active; }
 
 	void GemClose(uint32_t handle) const {
 		struct drm_gem_close c;
@@ -3743,6 +3819,13 @@ private:
 		if (size == 0 || size > UINT64_MAX - start) {
 			return -EINVAL;
 		}
+		// The PRT pieces are tracked when ops go out: GEM_VA2 ops still queued (held by a U1 batch) must go out
+		// first, or the decision below would use the pieces as they were before them.
+		if (m_va2 && !m_va_batch.empty()) {
+			if (const int r = FlushVaBatch(); r != 0) {
+				return r;
+			}
+		}
 		const uint64_t end   = start + size;
 		auto           first = m_prt_pieces.upper_bound(start);
 		if (first != m_prt_pieces.begin() && std::prev(first)->second > start) {
@@ -3920,6 +4003,7 @@ private:
 	mutable int                   m_va_batch_depth = 0;                 // open VaBatch scopes
 	mutable uint64_t              m_va2_ops   = 0;                      // ops and ioctls sent as GEM_VA2
 	mutable uint64_t              m_va2_calls = 0;
+	mutable uint64_t              m_va2_replays = 0;                    // rejected (not applied) batches re-sent as GEM_VA
 	int                           m_mem_fd = -1;
 	int                           m_kfd_fd  = -1; // KYTY_NATIVE_GPU_KFD_MEMORY: see InitKfd
 	uint32_t                      m_kfd_gpu = 0;
