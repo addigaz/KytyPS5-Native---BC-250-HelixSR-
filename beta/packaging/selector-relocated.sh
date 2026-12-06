@@ -34,6 +34,7 @@ apr_fadvise="${KYTY_APR_FADVISE:-random}"
 case "$apr_lookahead" in 0|1|2|3) ;; *) apr_lookahead=2 ;; esac
 case "$apr_fadvise" in normal|random|sequential) ;; *) apr_fadvise=random ;; esac
 unmap_requested="${KYTYPS5_UNMAP_BATCH:-1}"
+unmap_explicit="${KYTYPS5_UNMAP_BATCH+set}"
 ab_trace="${KYTYPS5_UNMAP_AB_TRACE:-0}"
 audio_test="${KYTY_BC250_AUDIO_TEST:-off}"
 audio_binary="$bundle_root/emulator/kyty_emulator_audio"
@@ -657,6 +658,12 @@ case "${selected##*/}" in
             unset KYTY_HLX_EARLY_RELEASE KYTY_HLX_EARLY_START
         fi
         export KYTY_NATIVE_GPU_GARLIC=0 KYTY_NATIVE_GPU_KERNEL_PRT_REMAINDER=0 KYTY_NATIVE_HDR_COMPOSITE=0 KYTY_NATIVE_GPU_VA_DEFER=0
+        # The Helix routes that ran on the compatibility backend in 0.1.0 (ASTRO BOT, Demon's Souls, Ghost of Yotei,
+        # Marvel's Wolverine) keep its unbatched unmaps: on Ghost of Yotei a batched guest unmap while the Helix helper
+        # starts stalls the GPU (the watchdog stops the title, 0.1.0's core included). KYTYPS5_UNMAP_BATCH still decides.
+        if [[ -z "$unmap_explicit" && ( "$scanned_route" == 1 || "$astro_manual" == 1 ) && "$up_kind" != game ]]; then
+            unmap_requested=0
+        fi
         case "$unmap_requested" in 0|1) export KYTY_AMM_UNBIND_BATCH="$unmap_requested";; *) export KYTY_AMM_UNBIND_BATCH=1;; esac
         if [[ "$ab_trace" == 1 ]]; then
             export KYTY_NATIVE_GPU_FLIP_TRACE=1 KYTY_FRAMEGEN_TIMING=1 KYTY_AMM_STATS=1
