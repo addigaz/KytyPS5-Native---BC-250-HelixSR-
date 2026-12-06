@@ -8,11 +8,11 @@ internal sealed partial class ConsoleWindow
     private string _developerSearch = "";
     private static readonly (string Category, string[] Options)[] DeveloperGroups =
     [
-        ("CPU and scheduling", ["KYTY_BC250_CPU_AFFINITY", "KYTY_BC250_CPU_NICE", "amd", "user", "userId"]),
-        ("GPU memory management", ["zswap_shrinker"]),
+        ("CPU and scheduling", ["KYTY_THREAD_LAYOUT", "KYTY_THREAD_RT", "KYTY_BC250_CPU_AFFINITY", "KYTY_BC250_CPU_NICE", "amd", "user", "userId"]),
+        ("GPU memory management", ["zswap_shrinker", "KYTY_AMM_DEMOTE", "KYTY_AMM_RESIDENT_PACK", "KYTY_NATIVE_GPU_KEPT_REMAP"]),
         ("GPU synchronization", []),
-        ("APR and AMM asset streaming", []),
-        ("Archive processing", ["archive_reader"]),
+        ("APR and AMM asset streaming", ["KYTY_AMM_VA_BATCH", "KYTY_AMM_U1"]),
+        ("Archive processing", ["archive_reader", "playgo"]),
         ("Native rendering", ["gpu", "tessellation", "KYTY_DEMONS_SCREAM_ASSERT_RECOVERY", "KYTY_NATIVE_GPU_SKIP_PS"]),
         ("Temporal reconstruction", []),
         ("Frame generation", []),
@@ -219,17 +219,24 @@ internal sealed partial class ConsoleWindow
         var kernel = ImplementationSettings.KernelRelease;
         var eop = ImplementationSettings.KernelParameter("bc250_gfx_eop_events");
         var deferred = ImplementationSettings.KernelParameter("bc250_va_defer_tlb_flush");
+        var hugeRem = ImplementationSettings.KernelParameter("bc250_prt_remainder_huge");
+        var zswapProbe = ZswapShrinker.ProbeStatus("auto", _settingsGame?.TitleId);
+        var (zswapBadge, zswapDetail) = ZswapShrinker.FormatUiStatus("auto", _settingsGame?.TitleId, zswapProbe);
         content.Children.Add(Note(string.IsNullOrEmpty(kernel) ? "Kernel version unavailable" : "Linux " + kernel));
         AddReadOnlyRow(content, "GEM_VA2", effective.Va2 ?? "Runtime probe pending",
             "The consolidated core probes the AMDGPU ioctl and waits for its timeline fence.");
         AddReadOnlyRow(content, "Deferred TLB batching", deferred is "1" or "y" or "Y" ? "Advertised" :
             string.IsNullOrEmpty(deferred) ? "Kernel support unconfirmed" : "Disabled by kernel",
             "The MastaG reference uses bc250_va_defer_tlb_flush. Timeline-based VA deferral is a separate setting.");
+        AddReadOnlyRow(content, "Huge PDE remainder (patch 0040/0039)", hugeRem is "1" or "y" or "Y" ? "Kernel active (no remap needed)" :
+            "Absent — emulator kept-remap fallback active",
+            "Reads /sys/module/amdgpu/parameters/bc250_prt_remainder_huge. Older kernels safely fall back to Kyty kept-part remap.");
         AddReadOnlyRow(content, "Explicit synchronization", effective.Explicit ?? "Runtime probe pending",
             "The emulator checks AMDGPU_VM_EXPLICIT_SYNC and reports the active path during startup.");
         AddReadOnlyRow(content, "End-of-pipe events (EOP)", effective.Eop ? "EOP log registered" :
             eop is "1" or "2" ? $"Advertised (mode {eop})" : string.IsNullOrEmpty(eop) ? "Kernel support unconfirmed" : "Disabled by kernel",
             "The native core detects patched BC-250 graphics EOP delivery and reports EOP log registration.");
+        AddReadOnlyRow(content, "Zswap shrinker", zswapBadge, zswapDetail.Replace('\n', ' '));
     }
 
     private sealed record EffectiveSettings(Dictionary<string, string> Values, string? Va2, string? Explicit, bool Eop);

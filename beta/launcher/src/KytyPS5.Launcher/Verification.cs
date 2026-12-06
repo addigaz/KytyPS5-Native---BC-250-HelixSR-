@@ -39,7 +39,7 @@ internal static class Verification
             Check(Game.Scan(settings).Count == 1, "Nested library scan deduplicates installs");
             settings.ExcludedGames.Add(eboot); Check(Game.Scan(settings).Count == 0, "Excluded games remain excluded");
             Check(KytyBridge.Options.Select(o => o.Id).Distinct().Count() == KytyBridge.Options.Count, "All native setting IDs are unique");
-            Check(KytyBridge.Options.Count == 122 && KytyBridge.Options.Any(o => o.Id == "upscale_preset") && KytyBridge.Options.Any(o => o.Id == "archive_reader") && KytyBridge.Options.Any(o => o.Id == "zswap_shrinker"), "Complete native settings manifest including upscaling and zswap shrinker");
+            Check(KytyBridge.Options.Count == 129 && KytyBridge.Options.Any(o => o.Id == "upscale_preset") && KytyBridge.Options.Any(o => o.Id == "archive_reader") && KytyBridge.Options.Any(o => o.Id == "zswap_shrinker") && KytyBridge.Options.Any(o => o.Id == "KYTY_THREAD_LAYOUT") && KytyBridge.Options.Any(o => o.Id == "KYTY_AMM_VA_BATCH") && KytyBridge.Options.Any(o => o.Id == "KYTY_NATIVE_GPU_KEPT_REMAP"), "Complete native settings manifest including upscaling, zswap shrinker, and Developer scheduling/memory controls");
             Check(KytyBridge.Build(eboot, game.TitleId).Environment["KYTYPS5_ARCHIVE_READER"] == "fast", "Fast archive reader is the default");
             Check(!KytyBridge.Build(eboot, game.TitleId).Environment.ContainsKey("KYTYPS5_RUNTIME_OVERRIDES"), "Default implementation preserves original runtime configuration");
             KytyBridge.Save(game.TitleId, eboot, new Dictionary<string, string> { ["runtime_preset"] = "mastag", ["tuning:KYTY_AMM_SKIP_RESERVED_UNMAP"] = "0" });
@@ -303,6 +303,33 @@ internal static class Verification
                 new ZswapShrinker.Status("ok", "Y", "Y", true, "ready", true, "ok", 1, "Y", "N"));
             Check(unsupBadge == "Unsupported kernel" && readyBadge == "Helper ready" && busyBadge == "Busy (conflict)",
                 "Zswap UI status reports unsupported kernel, ready helper, and concurrent lease conflict");
+
+            // Developer scheduling, VA batching, and memory-management controls
+            KytyBridge.Save(game.TitleId, eboot, new Dictionary<string, string> { ["KYTY_NATIVE_GPU_PM4_MODE"] = "upstream" });
+            var devDefaults = KytyBridge.Build(eboot, game.TitleId).Environment;
+            Check(!devDefaults.ContainsKey("KYTY_THREAD_LAYOUT") && !devDefaults.ContainsKey("KYTY_THREAD_RT") &&
+                  !devDefaults.ContainsKey("KYTY_AMM_VA_BATCH") && !devDefaults.ContainsKey("KYTY_AMM_U1") &&
+                  !devDefaults.ContainsKey("KYTY_AMM_DEMOTE") && !devDefaults.ContainsKey("KYTY_AMM_RESIDENT_PACK") &&
+                  !devDefaults.ContainsKey("KYTY_NATIVE_GPU_KEPT_REMAP"),
+                "Developer scheduling and memory controls leave defaults clean for automatic runtime/kernel detection");
+            KytyBridge.Save(game.TitleId, eboot, new Dictionary<string, string>
+            {
+                ["KYTY_NATIVE_GPU_PM4_MODE"] = "upstream",
+                ["KYTY_THREAD_LAYOUT"] = "host",
+                ["KYTY_THREAD_RT"] = "1",
+                ["KYTY_AMM_VA_BATCH"] = "0",
+                ["KYTY_AMM_U1"] = "1",
+                ["KYTY_AMM_DEMOTE"] = "0",
+                ["KYTY_AMM_RESIDENT_PACK"] = "0",
+                ["KYTY_NATIVE_GPU_KEPT_REMAP"] = "1",
+            });
+            var devOverrides = KytyBridge.Build(eboot, game.TitleId).Environment;
+            Check(devOverrides["KYTY_THREAD_LAYOUT"] == "host" && devOverrides["KYTY_THREAD_RT"] == "1" &&
+                  devOverrides["KYTY_AMM_VA_BATCH"] == "0" && devOverrides["KYTY_AMM_U1"] == "1" &&
+                  devOverrides["KYTY_AMM_DEMOTE"] == "0" && devOverrides["KYTY_AMM_RESIDENT_PACK"] == "0" &&
+                  devOverrides["KYTY_NATIVE_GPU_KEPT_REMAP"] == "1",
+                "Developer scheduling, VA batching, and memory overrides persist and survive upstream filtering");
+            KytyBridge.Save(game.TitleId, eboot, new Dictionary<string, string>());
 
             RuntimeTuningVerification.Run(root, previousBundle, Check);
             PerformanceVerification.Run(root, previousBundle, Check);

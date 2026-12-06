@@ -78,6 +78,8 @@ internal static class KytyBridge
 
         new("KYTY_BC250_CPU_AFFINITY", "Host CPU affinity", "CPU / Controller", "auto", ["auto","0-3","4-7","0-7"]),
         new("KYTY_BC250_CPU_NICE", "Host CPU nice", "CPU / Controller", "0", ["0","5","10"]),
+        new("KYTY_THREAD_LAYOUT", "PS5 CPU thread layout", "CPU / Controller", "1", ["1","host","0"]),
+        new("KYTY_THREAD_RT", "Guest real-time thread priorities", "CPU / Controller", "0", ["0","1"]),
         new("KYTY_BC250_AUDIO_TEST", "Demon's Souls audio mix (Original / Dialogue test)", "CPU / Controller", "off", ["off","dialogue"]),
         new("language", "Console language", "CPU / Controller", "1", ["0","1","2","3","4","5"], "--console-language"),
         new("user", "PS5 user name", "CPU / Controller", "Kyty", null, "--user-name"),
@@ -92,6 +94,11 @@ internal static class KytyBridge
 
         new("archive_reader", "Archive reader", "Patches / Advanced", "fast", ["fast","compatibility"]),
         new("zswap_shrinker", "Zswap shrinker", "Performance", "auto", ["auto","enabled","disabled"]),
+        new("KYTY_AMM_VA_BATCH", "AMM deferred VA sync batching", "Performance", "1", ["1","0"]),
+        new("KYTY_AMM_U1", "AMM U1 map batching", "Performance", "0", ["0","1"]),
+        new("KYTY_AMM_DEMOTE", "AMM GTT unused block demotion", "Performance", "1", ["1","0"]),
+        new("KYTY_AMM_RESIDENT_PACK", "AMM resident packing", "Performance", "1", ["1","0"]),
+        new("KYTY_NATIVE_GPU_KEPT_REMAP", "Split 2 MiB kept-part remap", "Performance", "auto", ["auto","1","0"]),
         new("patch", "Game patch JSON or XML path (optional)", "Patches / Advanced", ""),
         new("addcont", "DLC directory (optional)", "Patches / Advanced", ""),
         new("shaderlog", "Shader log output", "Patches / Advanced", "Silent", ["Silent","Console","File"], "--shader-log-direction"),
@@ -561,6 +568,16 @@ internal static class KytyBridge
         env["KYTY_SHARP_FG_MODE"] = fgMode;
         env["KYTYPS5_ARCHIVE_READER"] = Value("archive_reader") == "compatibility" ? "compatibility" : "fast";
         env["KYTYPS5_ZSWAP_SHRINKER"] = ZswapShrinker.Normalize(Value("zswap_shrinker"));
+        // Explicit Developer overrides for CPU scheduling, VA batching, and memory management survive cleanUpstream.
+        var threadLayout = Value("KYTY_THREAD_LAYOUT");
+        if (threadLayout is "host" or "0") env["KYTY_THREAD_LAYOUT"] = threadLayout;
+        if (Value("KYTY_THREAD_RT") == "1") env["KYTY_THREAD_RT"] = "1";
+        if (Value("KYTY_AMM_VA_BATCH") == "0") env["KYTY_AMM_VA_BATCH"] = "0";
+        if (Value("KYTY_AMM_U1") == "1") env["KYTY_AMM_U1"] = "1";
+        if (Value("KYTY_AMM_DEMOTE") == "0") env["KYTY_AMM_DEMOTE"] = "0";
+        if (Value("KYTY_AMM_RESIDENT_PACK") == "0") env["KYTY_AMM_RESIDENT_PACK"] = "0";
+        var keptRemap = Value("KYTY_NATIVE_GPU_KEPT_REMAP");
+        if (keptRemap is "0" or "1") env["KYTY_NATIVE_GPU_KEPT_REMAP"] = keptRemap;
         env["KYTYPS5_MENU_SETTINGS"] = ProfileFile(titleId, ebootPath) + ".menu.json";
         env["KYTYPS5_GRAPHICS_SETTINGS"] = ProfileFile(titleId, ebootPath) + ".graphics.json";
 
