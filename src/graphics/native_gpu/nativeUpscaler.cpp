@@ -119,6 +119,7 @@ struct Snapshot {
 	int                        fg_set  = -1;   // frame generation guide set written at this boundary
 	bool                       released_early = false; // KYTY_HLX_EARLY_START: its rest went to the GPU at the helper's note
 	bool                       gated   = true; // false: a guide copy only (no CPU-held gate, nothing to release)
+	bool                       compute_ring = false; // the boundary's ring: early release only makes the gfx ring wait
 	bool                       keep_taa = false; // title constant flag requires keeping TAA this frame (e.g. auxiliary masks)
 	std::array<Resource, kResCount> res {};
 	std::array<std::array<uint32_t, 2>, kResCount> dims {}; // this frame's packed extent per resource
@@ -2227,6 +2228,13 @@ void EarlyReleaseOff(const char* why, int err) {
 }
 bool EarlyRelease(const Snapshot& s) {
 	if (!g_early_ok.load(std::memory_order_relaxed) || g_hlx_out_fd < 0) {
+		return false;
+	}
+	if (s.compute_ring) {
+		// The kernel wait goes on the gfx ring only (ShadowSetGfxInFence): a boundary on a compute ring is released the
+		// old way, after the helper's Done.
+		static std::atomic<bool> told {false};
+		if (!told.exchange(true)) LogJson("{\"event\":\"hlx_early_release_skipped\",\"why\":\"compute ring boundary\"}");
 		return false;
 	}
 	dma_buf_export_sync_file e {};
@@ -5117,6 +5125,7 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 		return false;
 	}
 	auto s = *it;
+	s->compute_ring = compute_ring;
 	g_pending.erase(it);
 	g_pending_count.store(static_cast<uint32_t>(g_pending.size()), std::memory_order_release);
 	const Mode mode = GetMode();
