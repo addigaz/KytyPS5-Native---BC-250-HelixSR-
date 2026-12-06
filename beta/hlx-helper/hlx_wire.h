@@ -15,6 +15,18 @@ constexpr uint32_t kFrameMagic  = 0x3146484bu; // "KHF1"
 constexpr uint32_t kPrepMagic   = 0x3150484bu; // "KHP1"
 constexpr uint32_t kGoMagic     = 0x3147484bu; // "KHG1"
 constexpr uint32_t kDoneMagic   = 0x3144484bu; // "KHD1"
+constexpr uint32_t kSubmittedMagic      = 0x3153484bu; // "KHS1": the frame's job is submitted (Layout.pad & 1 asks for it)
+constexpr uint32_t kLayoutWantSubmitted = 1u;
+// KYTY_HLX_EARLY_START (Layout.pad bit 1): a Go with this magic carries a sync_file (SCM_RIGHTS), the fence of the
+// title's GPU job up to the boundary: the prepared job is submitted at once and waits for it on the GPU. Notes then
+// carry status bit 1 so Kyty knows this helper takes it.
+constexpr uint32_t kLayoutEarlyStart = 2u;
+constexpr uint32_t kGoFenceMagic     = 0x4647484bu; // "KHGF"
+struct Submitted {
+	uint32_t magic;
+	int32_t  status;
+	uint64_t id;
+};
 struct GoMsg {
 	uint32_t magic;
 	uint32_t cancel;
@@ -53,6 +65,7 @@ struct Done {
 	uint64_t id;
 	float    gpu_ms_total, gpu_ms_hlx, cpu_ms;
 	uint32_t pad;
+	uint64_t gpu_ts_begin, gpu_ts_end; // the job's raw GPU clock (top / bottom of pipe) when sampled, else 0
 };
 
 inline double HlxNow() {

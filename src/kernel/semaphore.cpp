@@ -1,4 +1,6 @@
 #include "kernel/semaphore.h"
+
+#include "diagnostics/criticalPath.h"
 #include "kernel/longWait.h"
 #include "kernel/waitSlot.h"
 
@@ -259,6 +261,7 @@ int KYTY_SYSV_ABI KernelDeleteSema(KernelSema sem) {
 }
 
 int KYTY_SYSV_ABI KernelWaitSema(KernelSema sem, int need, KernelUseconds* time) {
+	Kyty::CriticalPath::WaitScope p0_wait(Kyty::CriticalPath::Wait::Semaphore);
 	LongWait long_wait("sema", sem, __builtin_return_address(0), static_cast<uint64_t>(need));
 	if (sem == nullptr) {
 		return KERNEL_ERROR_ESRCH;
@@ -375,6 +378,7 @@ public:
 	}
 
 	int Wait(uint32_t* micros) {
+		Kyty::CriticalPath::WaitScope p0_wait(Kyty::CriticalPath::Wait::Semaphore);
 		Common::LockGuard lock(m_mutex);
 
 		uint32_t      elapsed    = 0;
@@ -608,6 +612,7 @@ int KYTY_SYSV_ABI sem_trywait(void* sem) {
 		return SetErrnoReturn(POSIX_EINVAL);
 	}
 
+	Kyty::CriticalPath::NotePoll(Kyty::CriticalPath::Wait::Semaphore);
 	const int result = obj->TryWait();
 	return (result == OK ? 0 : SetErrnoReturn(result));
 }
@@ -681,6 +686,7 @@ int KYTY_SYSV_ABI PthreadSemTrywait(void* sem) {
 		return KERNEL_ERROR_EINVAL;
 	}
 
+	Kyty::CriticalPath::NotePoll(Kyty::CriticalPath::Wait::Semaphore);
 	const int result = obj->TryWait();
 	return (result == OK ? OK : Posix::PosixToKernel(result));
 }

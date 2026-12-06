@@ -1,4 +1,6 @@
 #include "graphics/presentation/videoOut.h"
+
+#include "diagnostics/criticalPath.h"
 #include "graphics/native_gpu/nativePassCapture.h"
 
 #include "common/abi.h"
@@ -1714,6 +1716,7 @@ bool FlipQueue::WaitForSubmitSlot(VideoOutConfig& cfg, bool on_gpu_thread, size_
 		if (on_gpu_thread && m_requests.empty()) {
 			EXIT("video-out queue is saturated by CPU flips queued behind the current EOP\n");
 		}
+		Kyty::CriticalPath::WaitScope p0_wait(Kyty::CriticalPath::Wait::Flip);
 		if (timeout_us == 0) {
 			m_submit_slot_cond_var.Wait(&m_mutex);
 			continue;
@@ -3402,6 +3405,7 @@ KYTY_SYSV_ABI int VideoOutWaitVblank(int handle) {
 		VoLog("WaitVblank enter", static_cast<int64_t>(count));
 	}
 	while (ctx->opened && ctx->vblank_status.count == count) {
+		Kyty::CriticalPath::WaitScope p0_wait(Kyty::CriticalPath::Wait::Vblank);
 		ctx->vblank_cond.Wait(&ctx->mutex);
 	}
 	if (LogFlips()) {
@@ -3638,6 +3642,7 @@ KYTY_SYSV_ABI int VideoOutLatencyControlWaitBeforeInput(int handle, const VideoO
 		if (until != 0 && (end == 0 || until < end)) {
 			end = until;
 		}
+		Kyty::CriticalPath::WaitScope p0_wait(Kyty::CriticalPath::Wait::Flip);
 		if (end == 0) {
 			ctx->vblank_cond.Wait(&ctx->mutex);
 		} else if (end > now) {

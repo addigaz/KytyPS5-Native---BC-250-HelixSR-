@@ -1,4 +1,6 @@
 #include "common/abi.h"
+
+#include "diagnostics/criticalPath.h"
 #include "common/aprArchiveCache.h"
 #include "common/archive.h"
 #include "common/assert.h"
@@ -42,6 +44,9 @@
 
 #if KYTY_PLATFORM != KYTY_PLATFORM_WINDOWS
 #include <cerrno>
+#include <cmath>
+#include <ctime>
+#include <sys/resource.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <unistd.h>
@@ -322,11 +327,12 @@ static void SetSubmissionComplete(uint32_t submission_id) {
 	g_submission_cv.notify_all();
 }
 
-static bool CompleteSubmission(uint32_t submission_id) {
+static bool CompleteSubmission(uint32_t submission_id, Kyty::CriticalPath::Wait wait_kind) {
 	std::unique_lock lock(g_mutex);
 	if (!g_submissions.contains(submission_id)) {
 		return false;
 	}
+	Kyty::CriticalPath::WaitScope p0_wait(wait_kind);
 	g_submission_cv.wait(lock, [submission_id] {
 		const auto it = g_submissions.find(submission_id);
 		return it == g_submissions.end() || it->second;
@@ -513,7 +519,7 @@ static int KYTY_SYSV_ABI SubmitCommandBufferAndGetId(void* command_buffer, uint3
 static int KYTY_SYSV_ABI WaitCommandBuffer(uint32_t submission_id) {
 	PRINT_NAME();
 	return KernelSyscallResult(
-	    AprShared::CompleteSubmission(submission_id) ? OK : LibKernel::KERNEL_ERROR_ESRCH);
+	    AprShared::CompleteSubmission(submission_id, Kyty::CriticalPath::Wait::Apr) ? OK : LibKernel::KERNEL_ERROR_ESRCH);
 }
 
 } // namespace Apr
@@ -1373,6 +1379,12 @@ struct Submission {
 	uint64_t               seq           = 0;     // the submit order across the AMM and APR queues
 	double                 held          = 0;     // when the order between the queues first held the command at the cursor
 	bool                   warned        = false;
+	// KYTY_AMM_STATS: the run of map records being executed (between synchronization records), see CloseSeg().
+	uint32_t               seg_maps      = 0;
+	uint32_t               seg_gemva     = 0;
+	uint32_t               seg_waits     = 0;
+	double                 seg_wait_s    = 0;
+	double                 seg_t0        = 0;
 };
 
 // The AMM and APR queues as one consumer in submit order: a submit takes a number from one sequence for both.
@@ -1530,6 +1542,247 @@ static double NowSeconds() {
 	return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
+// KYTY_AMM_STATS=1 also prints "[u1-stats]" every 10 s from the AMM worker: submit-to-complete latency of the AMM and
+// APR queues, the time of one map record, map records per AMM submit and per run (a run: map records executed one
+// after another with no wait, write or event record between them, the unit U1 batches), the GEM_VA ioctls and
+// page-table waits per run, U1 batches, and the CPU of the AMM thread and of the process. Counters only: no
+// per-record output.
+static bool AmmStatsOn() {
+	static const bool on = [] {
+		const char* v = std::getenv("KYTY_AMM_STATS");
+		return v != nullptr && v[0] == '1';
+	}();
+	return on;
+}
+
+// KYTY_AMM_U1=1 (off by default): the AMM worker runs consecutive map records of a submit as one batch whose binds
+// wait for their page tables once, at the end of the batch, instead of once each. The batch ends before anything
+// can observe its maps: before the next record that is not a map (waits, completion writes, events), before the
+// submit completes, and before the APR queue is told the maps ran (QueueOrder) or poked. A map held by an earlier
+// APR read ends it too. KYTY_AMM_U1_MAX (1-256, default 32): map records per batch at most.
+static bool U1On() {
+	static const bool on = [] {
+		const char* v = std::getenv("KYTY_AMM_U1");
+		const bool  r = v != nullptr && v[0] == '1';
+		std::fprintf(stderr, "[u1] AMM map batching %s (max %s)\n", r ? "ON (KYTY_AMM_U1=1)" : "off",
+		             std::getenv("KYTY_AMM_U1_MAX") != nullptr ? std::getenv("KYTY_AMM_U1_MAX") : "32");
+		return r;
+	}();
+	return on;
+}
+static uint32_t U1Max() {
+	static const uint32_t n = [] {
+		const char*         v = std::getenv("KYTY_AMM_U1_MAX");
+		const unsigned long x = v != nullptr ? std::strtoul(v, nullptr, 0) : 0ul;
+		return x >= 1 && x <= 256 ? static_cast<uint32_t>(x) : 32u;
+	}();
+	return n;
+}
+
+// Microseconds, 3 buckets per octave up to ~2^21 us.
+struct U1LogHist {
+	std::array<std::atomic<uint64_t>, 64> b {};
+	void Add(double us) {
+		const int i = us <= 0 ? 0 : std::min(63, static_cast<int>(3.0 * std::log2(1.0 + us)));
+		b[static_cast<size_t>(i)].fetch_add(1, std::memory_order_relaxed);
+	}
+	// Takes and clears the window: the count, and the upper bounds (ms) of the buckets holding p50/p90/p99 and the max.
+	void Take(uint64_t* n, double* p50, double* p90, double* p99, double* max) {
+		std::array<uint64_t, 64> h {};
+		uint64_t                 total = 0;
+		for (size_t i = 0; i < h.size(); i++) {
+			h[i] = b[i].exchange(0, std::memory_order_relaxed);
+			total += h[i];
+		}
+		*n                  = total;
+		const auto upper    = [](size_t i) { return (std::exp2(static_cast<double>(i + 1) / 3.0) - 1.0) / 1000.0; };
+		const auto quantile = [&](double q) {
+			uint64_t acc = 0;
+			for (size_t i = 0; i < h.size(); i++) {
+				acc += h[i];
+				if (static_cast<double>(acc) >= q * static_cast<double>(total)) {
+					return upper(i);
+				}
+			}
+			return 0.0;
+		};
+		*p50 = total != 0 ? quantile(0.5) : 0;
+		*p90 = total != 0 ? quantile(0.9) : 0;
+		*p99 = total != 0 ? quantile(0.99) : 0;
+		*max = 0;
+		for (size_t i = h.size(); i-- > 0;) {
+			if (h[i] != 0) {
+				*max = upper(i);
+				break;
+			}
+		}
+	}
+};
+// Exact values 0..64, 65 = more.
+struct U1CountHist {
+	std::array<std::atomic<uint64_t>, 66> b {};
+	void Add(uint64_t v) { b[std::min<uint64_t>(v, 65)].fetch_add(1, std::memory_order_relaxed); }
+	void Take(uint64_t* n, uint64_t* sum, uint64_t* p50, uint64_t* p90, uint64_t* max) {
+		std::array<uint64_t, 66> h {};
+		*n = *sum = *p50 = *p90 = *max = 0;
+		for (size_t i = 0; i < h.size(); i++) {
+			h[i] = b[i].exchange(0, std::memory_order_relaxed);
+			*n += h[i];
+			*sum += h[i] * i;
+			if (h[i] != 0) {
+				*max = i;
+			}
+		}
+		uint64_t acc   = 0;
+		bool     got50 = false;
+		for (size_t i = 0; i < h.size() && *n != 0; i++) {
+			acc += h[i];
+			if (!got50 && acc * 2 >= *n) {
+				*p50  = i;
+				got50 = true;
+			}
+			if (acc * 10 >= *n * 9) {
+				*p90 = i;
+				break;
+			}
+		}
+	}
+};
+struct U1Stats {
+	U1LogHist             amm_latency, apr_latency, map_time, run_time, flush_time;
+	U1CountHist           maps_per_submit, runs_per_submit, maps_per_run, gemva_per_run, waits_per_run, batch_maps;
+	std::atomic<uint64_t> run_wait_us {0};
+	std::atomic<uint64_t> runs {0};
+};
+static U1Stats g_u1;
+
+// The map records of an AMM submit and its runs of consecutive map records, as submitted (the batching opportunity).
+static void U1NoteSubmit(const std::vector<CommandBufferState::Command>& commands) {
+	uint64_t maps = 0, runs = 0, run = 0;
+	for (const auto& c: commands) {
+		if (std::holds_alternative<CommandBufferState::AmmMapCommand>(c.data)) {
+			maps++;
+			run++;
+		} else if (run != 0) {
+			runs++;
+			run = 0;
+		}
+	}
+	runs += run != 0 ? 1 : 0;
+	g_u1.maps_per_submit.Add(maps);
+	g_u1.runs_per_submit.Add(runs);
+}
+
+// A counter the BC-250 amdgpu exports as a module parameter; -1 when this kernel has none.
+static int64_t U1KernelCounter(const char* name) {
+	char path[128];
+	std::snprintf(path, sizeof(path), "/sys/module/amdgpu/parameters/%s", name);
+	FILE* f = std::fopen(path, "re");
+	if (f == nullptr) {
+		return -1;
+	}
+	long long v = -1;
+	if (std::fscanf(f, "%lld", &v) != 1) {
+		v = -1;
+	}
+	std::fclose(f);
+	return v;
+}
+
+// "[u1-kernel]": per-second rates of the kernel's counters (all processes): page-table jobs (SDMA jobs or CPU
+// commits), TLB flushes, GEM_VA2 ioctls/ops/refusals/fallbacks, K1 in-place REPLACEs. n/a: not in this kernel.
+static void U1KernelCountersLine(double span, bool first) {
+	static const char* const names[] = {"bc250_pt_jobs",         "bc250_tlb_flushes",   "bc250_va2_ioctls",
+	                                    "bc250_va2_ops",         "bc250_va2_rejected",  "bc250_va2_fallbacks",
+	                                    "bc250_replace_inplace_count"};
+	static const char* const labels[] = {"pt-jobs", "tlb-flushes", "va2-ioctls", "va2-ops", "va2-refused", "va2-fallbacks",
+	                                     "k1-inplace"};
+	constexpr size_t         kN       = sizeof(names) / sizeof(names[0]);
+	static int64_t           prev[kN];
+	char                     line[600];
+	int                      o = std::snprintf(line, sizeof(line), "[u1-kernel] %.1fs", span);
+	for (size_t i = 0; i < kN; i++) {
+		const int64_t v = U1KernelCounter(names[i]);
+		if (!first && o >= 0 && static_cast<size_t>(o) < sizeof(line)) {
+			if (v < 0 || prev[i] < 0) {
+				o += std::snprintf(line + o, sizeof(line) - static_cast<size_t>(o), " %s n/a;", labels[i]);
+			} else {
+				o += std::snprintf(line + o, sizeof(line) - static_cast<size_t>(o), " %s %.0f/s;", labels[i],
+				                   static_cast<double>(v - prev[i]) / span);
+			}
+		}
+		prev[i] = v;
+	}
+	if (!first) {
+		std::fprintf(stderr, "%s\n", line);
+	}
+}
+
+// From the AMM worker, unlocked: one line per 10 s.
+static void U1StatsMaybePrint() {
+	static double   since = 0, cpu_thread0 = 0, cpu_proc0 = 0;
+	const double    now   = NowSeconds();
+	if (since != 0 && now - since < 10.0) {
+		return;
+	}
+	struct timespec ts {};
+	clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+	const double  cpu_thread = static_cast<double>(ts.tv_sec) + static_cast<double>(ts.tv_nsec) * 1e-9;
+	struct rusage ru {};
+	getrusage(RUSAGE_SELF, &ru);
+	const double cpu_proc = static_cast<double>(ru.ru_utime.tv_sec + ru.ru_stime.tv_sec) +
+	                        static_cast<double>(ru.ru_utime.tv_usec + ru.ru_stime.tv_usec) * 1e-6;
+	if (since == 0) {
+		since       = now;
+		cpu_thread0 = cpu_thread;
+		cpu_proc0   = cpu_proc;
+		U1KernelCountersLine(0.0, true);
+		return;
+	}
+	const double span = now - since;
+	char         line[1600];
+	int          o    = 0;
+	const auto   put  = [&](const char* fmt, auto... a) {
+        if (o >= 0 && static_cast<size_t>(o) < sizeof(line)) {
+            o += std::snprintf(line + o, sizeof(line) - static_cast<size_t>(o), fmt, a...);
+        }
+	};
+	const auto lat = [&](const char* name, U1LogHist& h) {
+		uint64_t n;
+		double   p50, p90, p99, mx;
+		h.Take(&n, &p50, &p90, &p99, &mx);
+		put(" %s n=%llu p50<%.2f p90<%.2f p99<%.2f max<%.1f ms;", name, static_cast<unsigned long long>(n), p50, p90, p99, mx);
+	};
+	const auto cnt = [&](const char* name, U1CountHist& h) {
+		uint64_t n, sum, p50, p90, mx;
+		h.Take(&n, &sum, &p50, &p90, &mx);
+		put(" %s n=%llu avg %.2f p50 %llu p90 %llu max %llu%s;", name, static_cast<unsigned long long>(n),
+		    n != 0 ? static_cast<double>(sum) / static_cast<double>(n) : 0.0, static_cast<unsigned long long>(p50),
+		    static_cast<unsigned long long>(p90), static_cast<unsigned long long>(mx), mx == 65 ? "+" : "");
+	};
+	const uint64_t runs    = g_u1.runs.exchange(0, std::memory_order_relaxed);
+	const uint64_t wait_us = g_u1.run_wait_us.exchange(0, std::memory_order_relaxed);
+	put("[u1-stats] %.1fs u1=%d runs %.0f/s page-table wait %.2f ms/s;", span, U1On() ? 1 : 0, static_cast<double>(runs) / span,
+	    static_cast<double>(wait_us) / 1000.0 / span);
+	lat("amm-submit", g_u1.amm_latency);
+	lat("apr-submit", g_u1.apr_latency);
+	lat("map-record", g_u1.map_time);
+	lat("run", g_u1.run_time);
+	lat("flush", g_u1.flush_time);
+	cnt("maps/submit", g_u1.maps_per_submit);
+	cnt("runs/submit", g_u1.runs_per_submit);
+	cnt("maps/run", g_u1.maps_per_run);
+	cnt("gemva/run", g_u1.gemva_per_run);
+	cnt("waits/run", g_u1.waits_per_run);
+	cnt("maps/batch", g_u1.batch_maps);
+	put(" cpu amm-thread %.1f%% process %.2f cores", (cpu_thread - cpu_thread0) * 100.0 / span, (cpu_proc - cpu_proc0) / span);
+	std::fprintf(stderr, "%s\n", line);
+	U1KernelCountersLine(span, false);
+	since       = now;
+	cpu_thread0 = cpu_thread;
+	cpu_proc0   = cpu_proc;
+}
+
 static bool IsWaitSatisfied(const CommandBufferState::WaitCommand& wait) {
 	const uint64_t value = wait.is_counter
 	                           ? g_counters[wait.source].load(std::memory_order_acquire)
@@ -1629,7 +1882,13 @@ private:
 		return std::get<CommandBufferState::ReadFileCommand>(s.commands[index].data);
 	}
 
-	void Complete(const Submission& submission, int result, uint32_t error_offset) {
+	void Complete(Submission& submission, int result, uint32_t error_offset) {
+		if (AmmStatsOn()) {
+			CloseSeg(submission);
+			if (submission.submitted != 0) {
+				(m_mapper ? g_u1.amm_latency : g_u1.apr_latency).Add((NowSeconds() - submission.submitted) * 1e6);
+			}
+		}
 		g_queue_order.Done(m_mapper, submission.seq);
 		PokeOther();
 		AprShared::WriteResult(submission.result, result, error_offset);
@@ -1640,6 +1899,46 @@ private:
 			             static_cast<unsigned long long>(Loader::Timer::GetTimeMs()), static_cast<const void*>(this),
 			             submission.commands.size(), submission.priority, (t - submission.submitted) * 1000.0);
 		}
+	}
+
+	// KYTY_AMM_STATS: the run of map records of `s` ends (a record that is not a map, a retired wait, the end).
+	static void CloseSeg(Submission& s) {
+		if (s.seg_maps == 0) {
+			return;
+		}
+		g_u1.maps_per_run.Add(s.seg_maps);
+		g_u1.gemva_per_run.Add(s.seg_gemva);
+		g_u1.waits_per_run.Add(s.seg_waits);
+		g_u1.run_time.Add((NowSeconds() - s.seg_t0) * 1e6);
+		g_u1.run_wait_us.fetch_add(static_cast<uint64_t>(s.seg_wait_s * 1e6), std::memory_order_relaxed);
+		g_u1.runs.fetch_add(1, std::memory_order_relaxed);
+		s.seg_maps = s.seg_gemva = s.seg_waits = 0;
+		s.seg_wait_s = s.seg_t0 = 0;
+	}
+
+	// Runs a record outside m_mutex; a map record under KYTY_AMM_STATS is timed and counted into the run of `s`.
+	static int RunRecord(Submission& s, const CommandBufferState::Command& command, bool map) {
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX
+		if (map && AmmStatsOn()) {
+			const auto   h0 = Libs::Graphics::NativeGpu::t_host_calls;
+			const double t0 = NowSeconds();
+			const int    r  = ExecuteCommand(command);
+			const auto&  h1 = Libs::Graphics::NativeGpu::t_host_calls;
+			using K         = Libs::Graphics::NativeGpu::HostCallTimes;
+			g_u1.map_time.Add((NowSeconds() - t0) * 1e6);
+			if (s.seg_maps == 0) {
+				s.seg_t0 = t0;
+			}
+			s.seg_maps++;
+			s.seg_gemva += static_cast<uint32_t>(h1.n[K::GemVa] - h0.n[K::GemVa]);
+			s.seg_waits += static_cast<uint32_t>(h1.n[K::VaWait] - h0.n[K::VaWait]);
+			s.seg_wait_s += h1.s[K::VaWait] - h0.s[K::VaWait];
+			return r;
+		}
+#endif
+		(void)s;
+		(void)map;
+		return ExecuteCommand(command);
 	}
 
 	static void Fail(Submission& s, size_t index, int result) {
@@ -1862,6 +2161,9 @@ private:
 					return nullptr;
 				}
 				// Inline retirement of already-satisfied waits: avoids unlock/ExecuteCommand(no-op)/relock dispatch.
+				if (m_mapper && AmmStatsOn()) {
+					CloseSeg(s);
+				}
 				LogCommand(s.commands[s.cursor], OK, s.priority);
 				s.cursor++;
 				if (m_mapper) {
@@ -1936,8 +2238,16 @@ private:
 			if (barrier != nullptr) {
 				const auto& command = barrier->commands[barrier->cursor];
 				const bool  counter = std::holds_alternative<CommandBufferState::WriteCounterCommand>(command.data);
+				const bool  map     = m_mapper && std::holds_alternative<CommandBufferState::AmmMapCommand>(command.data);
+				if (m_mapper && !map && AmmStatsOn()) {
+					CloseSeg(*barrier);
+				}
+				const bool batch = map && U1On();
+				if (batch) {
+					LibKernel::Memory::AmmBindBatchBegin();
+				}
 				lock.unlock();
-				const int result = ExecuteCommand(command);
+				const int result = RunRecord(*barrier, command, map);
 				LogCommand(command, result, barrier->priority);
 				lock.lock();
 				barrier->busy = false;
@@ -1945,11 +2255,19 @@ private:
 					Fail(*barrier, barrier->cursor, result);
 				}
 				barrier->cursor++;
+				if (batch) {
+					RunBatch(*barrier, lock, result);
+				}
 				if (m_mapper) {
 					g_queue_order.MapperRan(barrier->seq, barrier->cursor);
 				}
 				if (counter || m_mapper) {
 					PokeOther();
+				}
+				if (m_mapper && AmmStatsOn()) {
+					lock.unlock();
+					U1StatsMaybePrint();
+					lock.lock();
 				}
 				continue;
 			}
@@ -1981,6 +2299,50 @@ private:
 				PokeOther(); // a map may wait for this read (QueueOrder)
 			}
 		}
+	}
+
+	// U1, under m_mutex, the batch's first map record already run (`result`): runs the submit's next records while
+	// they are maps not held by an earlier APR read (QueueOrder), up to U1Max(), then waits once for all their page
+	// tables (AmmBindBatchEnd) before returning. Until then no other record of this engine runs, the submit cannot
+	// complete, and the caller has not yet released the maps to the APR queue (MapperRan, PokeOther).
+	void RunBatch(Submission& s, std::unique_lock<std::mutex>& lock, int result) {
+		uint32_t n = 1;
+		while (result == OK && n < U1Max() && s.cursor < s.commands.size()) {
+			const auto& next = s.commands[s.cursor];
+			const auto* m    = std::get_if<CommandBufferState::AmmMapCommand>(&next.data);
+			if (m == nullptr || (m->size != 0 && QueueOrderOn() && g_queue_order.ReadHolds(s.seq, m->va, m->va + m->size) != 0)) {
+				break;
+			}
+			s.busy = true;
+			lock.unlock();
+			result = RunRecord(s, next, true);
+			LogCommand(next, result, s.priority);
+			lock.lock();
+			s.busy = false;
+			if (result != OK) {
+				Fail(s, s.cursor, result);
+			}
+			s.cursor++;
+			n++;
+		}
+		s.busy = true;
+		lock.unlock();
+		const double t0     = NowSeconds();
+		const bool   landed = LibKernel::Memory::AmmBindBatchEnd();
+		const double dt     = NowSeconds() - t0;
+		if (AmmStatsOn()) {
+			g_u1.flush_time.Add(dt * 1e6);
+			g_u1.batch_maps.Add(n);
+			s.seg_waits++;
+			s.seg_wait_s += dt;
+		}
+		if (!landed) {
+			EXIT("AMM U1: the page tables of %u batched map records did not land (fence timeout); stopping before the "
+			     "maps can be observed\n",
+			     n);
+		}
+		lock.lock();
+		s.busy = false;
 	}
 
 	// Under m_mutex: whether the command at the cursor of `s` (on [va, va + size)) waits for the submit `holder` of the
@@ -2102,7 +2464,10 @@ static int QueueCommandBuffer(Engine engine, uint64_t command_buffer, uint32_t b
 	submission.commands  = std::move(state.commands);
 	submission.result    = result;
 	submission.id        = id;
-	submission.submitted = LogAmm() ? NowSeconds() : 0.0;
+	submission.submitted = LogAmm() || AmmStatsOn() ? NowSeconds() : 0.0;
+	if (amm && AmmStatsOn()) {
+		U1NoteSubmit(submission.commands);
+	}
 	(amm ? amm_engine : apr_engine).Submit(priority, std::move(submission));
 	return OK;
 }
@@ -3426,7 +3791,7 @@ static int KYTY_SYSV_ABI AmmSubmitCommandBufferAndGetResult(void*    command_buf
 
 static int KYTY_SYSV_ABI AmmWaitCommandBufferCompletion(uint32_t submission_id) {
 	PRINT_NAME();
-	return AprShared::CompleteSubmission(submission_id) ? OK : LibKernel::KERNEL_ERROR_ESRCH;
+	return AprShared::CompleteSubmission(submission_id, Kyty::CriticalPath::Wait::Amm) ? OK : LibKernel::KERNEL_ERROR_ESRCH;
 }
 
 } // namespace Ampr

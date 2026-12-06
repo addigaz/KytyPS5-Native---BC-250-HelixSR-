@@ -109,6 +109,12 @@ bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud
 bool SkipFsr3Dispatch(uint64_t packet);
 // From the label tracker once the boundary EOP has passed (`reached`) or was abandoned (drain/stop).
 void GpuComplete(uint64_t id, bool reached);
+// KYTY_HLX_EARLY_START=1: the boundary's job was submitted; `fence_fd` (a sync_file of that job, or -1; taken) lets the
+// HLX helper's job start on the GPU when the title's work up to the boundary has ended, without a CPU round trip.
+bool EarlyStartWanted();
+void BoundarySubmitted(uint64_t id, int fence_fd);
+// True when boundary `id` is gated (the rest of its frame waits for the HLX helper).
+bool BoundaryGated(uint64_t id);
 // KYTY_NATIVE_UPSCALER_STALL=1 (diagnostic): where the translator writes the GPU clock at a gated boundary's end
 // (`which` 0) and where the frame resumes after the gate (1), to measure the whole stall; 0 when off.
 uint64_t StallStampAddr(uint64_t id, unsigned which);
