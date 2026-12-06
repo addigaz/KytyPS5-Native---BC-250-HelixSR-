@@ -11,12 +11,12 @@ update worktree.
   build-release.py build         compile and link both variants
 """
 from concurrent.futures import ThreadPoolExecutor
-import hashlib, json, runpy, shlex, struct, subprocess as sp, sys
+import hashlib, json, os, runpy, shlex, shutil, struct, subprocess as sp, sys
 from pathlib import Path
 
 HOME = Path.home()
-OUT = Path(__file__).resolve().parent
-REPO = HOME / 'kyty/work/update-0.1.1-20261206'
+OUT = Path(os.environ.get('KYTY_BUILD_OUT') or Path(__file__).resolve().parent)
+REPO = Path(os.environ.get('KYTY_REPO') or Path(__file__).resolve().parents[2])
 BASE_REPO = HOME / 'kyty/work/base-0.1.0-check-20261206'  # pristine 5a15cd932
 K2 = HOME / 'kyty/build/k2-gemva2-20261203'
 BASE = '365762d89584cb0dfd4e44d6d5a573894cf5bbe3'
@@ -59,10 +59,47 @@ def rebuilds(db):
             raise RuntimeError(r.stderr)
         touched.update(PREFIX + s + '.o' for s in r.stdout.split() if PREFIX + s + '.o' in objects)
     outside = sorted(p for p in changed if p.startswith('src/') and p.endswith('.cpp')
-                     and PREFIX + p + '.o' not in objects)
+                     and PREFIX + p + '.o' not in objects
+                     and not p.startswith('src/common/'))
     if outside:
-        raise SystemExit('changed sources outside kyty_emulator (a prebuilt library would be stale): ' + ', '.join(outside))
-    return sorted(touched)
+        raise SystemExit('changed sources outside kyty_emulator/common (a prebuilt library would be stale): ' + ', '.join(outside))
+    common_changed = sorted(p for p in changed if p.startswith('src/common/') and p.endswith('.cpp'))
+    return sorted(touched), common_changed
+
+
+def build_patched_libcommon(common_changed, repo, out_dir):
+    if not common_changed:
+        return {}, {}
+    full_db = json.loads(sp.check_output(['ninja', '-t', 'compdb', '-x', 'CXX_COMPILER__common_unscanned_Release'], cwd=COMPILE))
+    patched_objs = []
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for rel_src in common_changed:
+        key = 'common/CMakeFiles/common.dir/' + rel_src.removeprefix('src/common/') + '.o'
+        row = next(r for r in full_db if r['output'] == key)
+        src = repo / rel_src
+        cmd = shlex.split(row['command'])
+        cmd[cmd.index(row['file'])] = str(src)
+        cmd[1:1] = ['-iquote', str(src.parent), '-I' + str(repo / 'src')]
+        for flag in ('-o', '-MF', '-MT'):
+            if flag in cmd:
+                at = cmd.index(flag)
+                del cmd[at:at + 2]
+        if '-MD' in cmd:
+            cmd.remove('-MD')
+        target = out_dir / (src.name + '.o')
+        with target.with_suffix('.log').open('w') as log:
+            r = sp.run(cmd + ['-o', str(target)], cwd=COMPILE, stdout=log, stderr=sp.STDOUT)
+        if r.returncode:
+            raise SystemExit(f'compile failed: {key}\n' + target.with_suffix('.log').read_text()[-4000:])
+        print('compiled', key, flush=True)
+        patched_objs.append(target)
+    fast_lib = out_dir / 'fast-libcommon.a'
+    serial_lib = out_dir / 'serial-libcommon.a'
+    shutil.copy2(COMPILE / 'common/libcommon.a', fast_lib)
+    shutil.copy2(REL / 'serial-libcommon.a', serial_lib)
+    for lib in (fast_lib, serial_lib):
+        sp.run(['ar', 'r', str(lib), *[str(o) for o in patched_objs]], check=True)
+    return {'common/libcommon.a': fast_lib}, {'common/libcommon.a': serial_lib}
 
 
 def compile_cmd(db, key, repo, out_dir):
@@ -87,6 +124,8 @@ def compile_all(db, keys, repo, out_dir, jobs=6):
 
     def one(item):
         key, (cmd, target) = item
+        if os.environ.get('KYTY_REUSE_OBJ') == '1' and target.is_file():
+            return key, target
         with target.with_suffix('.log').open('w') as log:
             r = sp.run(cmd, cwd=COMPILE, stdout=log, stderr=sp.STDOUT)
         if r.returncode:
@@ -160,8 +199,9 @@ def main():
             sha = link(db, dict(extra), OUT / f'control-0.1.0-{variant}')
             print(variant, 'reproduces 0.1.0' if sha.startswith(EXPECT[variant]) else 'DIFFERS from 0.1.0')
         return
-    keys = rebuilds(db)
-    (OUT / 'rebuild-units.txt').write_text('\n'.join(keys) + '\n')
+    OUT.mkdir(parents=True, exist_ok=True)
+    keys, common_changed = rebuilds(db)
+    (OUT / 'rebuild-units.txt').write_text('\n'.join(keys + common_changed) + '\n')
     if mode == 'verify-base':
         if not (OUT / 'control-0.1.0-fast.link.json').is_file():
             raise SystemExit('run control first')
@@ -177,9 +217,10 @@ def main():
         return
     objs, cmds = compile_all(db, keys, REPO, OUT / 'obj-release')
     (OUT / 'release-compile-commands.json').write_text(json.dumps(cmds, indent=2) + '\n')
+    fast_common, serial_common = build_patched_libcommon(common_changed, REPO, OUT / 'obj-common')
     overrides = dict(k2_objs)
     overrides.update(objs)
-    for variant, extra in (('fast', {}), ('serial', SERIAL_LIBS)):
+    for variant, extra in (('fast', fast_common), ('serial', {**SERIAL_LIBS, **serial_common})):
         link(db, {**overrides, **extra}, OUT / f'kyty-0.1.1-{variant}')
 
 
