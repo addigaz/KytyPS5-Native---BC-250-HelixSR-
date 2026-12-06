@@ -55,10 +55,11 @@ The zswap shrinker was switched on only for single diagnostic runs, and switched
 
 ## Known limits
 
-- **zswap shrinker.** On 16 GB boards with `zswap.shrinker_enabled=0`, Helix in Ghost of Yōtei and Demon's Souls can
-  fail at start: the kernel OOM-kills the helper. Their pool of about 12.6 GiB is resident from boot.
-  - 0.1.0 behaves the same.
-  - The launcher already warns about this setting.
+- **Helix memory on 16 GB boards.**
+  - On this board (16 GB swap, lz4 zswap with the shrinker off), Helix in Ghost of Yōtei and Demon's Souls can fail at
+    start: the kernel OOM-kills the helper. Their pool of about 12.6 GiB is resident from boot. 0.1.0 behaves the same.
+  - MastaG's kernel README asks for the shrinker to be off (and uses 32 GB swap with zstd). The launcher's warning
+    asks for it on. This needs a decision.
 - **Startup GPU stall.** Demon's Souls' rare startup GPU stall (exit 70) predates 0.1.0.
 - **Untested.** Long play sessions, and the user's own Ultra Quality presets with frame generation in Ghost of Yōtei
   and Demon's Souls. Those exceeded memory on this host.

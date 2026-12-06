@@ -51,16 +51,17 @@ Scripted runs on a BC-250, using this package with real saves.
 |---|---|
 | GTA VI | Helix DLSS + frame generation: hand-off 2.6 ms per frame, 0 Helix failures, 30 fps real frames |
 | ASTRO BOT | Helix FSR 4 + frame generation: hand-off 0.6 ms, 0 failures |
-| Ghost of Yōtei | Helix FSR 4 + frame generation: hand-off 0.9 ms, 0 failures (with the zswap shrinker on) |
+| Ghost of Yōtei | Helix FSR 4 + frame generation: hand-off 0.9 ms, 0 failures (in a run where memory fit, see below) |
 | Marvel's Wolverine | unchanged from 0.1.0 (Helix + frame generation, 0 failures) |
 
 The launcher's own 189 checks pass. Details are in [VALIDATION-0.1.1.md](VALIDATION-0.1.1.md).
 
 ## Known limits
 
-- **zswap shrinker on 16 GB boards.** With `zswap.shrinker_enabled=0`, Helix in Ghost of Yōtei and Demon's Souls can
-  fail at start: the kernel stops the Helix helper for lack of memory. 0.1.0 behaves the same. Enable the zswap shrinker
-  (`zswap.shrinker_enabled=1`), or use Performance or the game's own TAA.
+- **Helix in Ghost of Yōtei and Demon's Souls on 16 GB.** On the test board (16 GB swap, lz4 zswap, shrinker off as
+  MastaG's kernel README asks), the Helix helper ran out of memory at start; the game then has no Helix. 0.1.0 behaves
+  the same. In a diagnostic run with the zswap shrinker on, Ghost of Yōtei's Helix worked. If it happens to you, use
+  the game's own TAA for these two games.
 - **Long play.** Long sessions haven't been tested yet. Neither have Ultra Quality with frame generation in these two
   games.
 
