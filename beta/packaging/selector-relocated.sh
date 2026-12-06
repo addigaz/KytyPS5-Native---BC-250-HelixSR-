@@ -189,6 +189,7 @@ else
 fi
 scanner="${KYTYPS5_UPSCALER_SCANNER:-$bundle_root/tools/upscaler-scan/kyty-upscaler-scan}"
 up_profile= up_state= up_fg_state= up_adapter=
+scanned_route=0
 # Manual Astro integration: exact installed archive and stamp; no scanner/discovery on this route.
 astro_game_arg= prev=
 for a in "$@"; do
@@ -444,6 +445,9 @@ if [[ "$up_state" == "available" ]]; then
     if [[ -n "$gta_profile" ]]; then selected="$gta_binary";
     elif [[ "$astro_manual" == "1" ]]; then selected="$astro_binary";
     elif [[ "$up_adapter" == taa_paths_v1 && -x "$taa_binary" ]]; then selected="$taa_binary"; fi
+    # The scanned generic route (not GTA VI's or ASTRO BOT's own). Since 0.1.1 all routes share one executable, so the
+    # route is recorded here instead of being told apart by the executable's path.
+    if [[ -z "$gta_profile" && "$astro_manual" != "1" ]]; then scanned_route=1; fi
     export KYTY_UPSCALER_PROFILE="$up_profile" KYTY_UPSCALER="$up_kind" KYTY_UPSCALE_PRESET="$up_preset"
     if [[ -n "$up_output" ]]; then export KYTY_UPSCALE_OUTPUT="$up_output"; fi
     # Native frame generation, unless Lossless Scaling FG was chosen for this launch (one frame generator only).
@@ -466,7 +470,7 @@ fi
 
 # Some TAA titles expose their render size through startup constants rather than a live DRS controller. Apply
 # the scanned profile's selected preset before render-graph construction, independently of --game-patch cheats.
-if [[ ( "$selected" == "$auto_binary" || "$selected" == "$taa_binary" ) && -n "$up_profile" && "$up_kind" != game &&
+if [[ "$scanned_route" == 1 && -n "$up_profile" && "$up_kind" != game &&
       "$content_title" != PPSA03671 ]]; then
     preset_tool="$(dirname -- "$scanner")/kyty-render-preset"
     if [[ -f "$preset_tool" ]]; then
@@ -557,6 +561,18 @@ if [[ "$runtime_backend" != dmoraza ]]; then
     unset KYTY_GRAPHICS_SETTINGS KYTY_GRAPHICS_SMOKE_TEST KYTY_MENU_SETTINGS KYTY_UPSCALER_PROFILE KYTY_RENDER_PRESET_PATCH
     export KYTY_UPSCALER=game KYTY_FRAMEGEN=off
     mode=upstream
+fi
+# ASTRO BOT's Helix route ran without native ray tracing in 0.1.0 (its backend had none); keep that until tested.
+if [[ "$astro_manual" == 1 ]]; then
+    args=()
+    for arg in "$@"; do
+        if [[ "$arg" == --native-rt ]]; then
+            echo '[Kyty launcher] ASTRO BOT with Helix runs without native ray tracing (as in 0.1.0).' >&2
+        else
+            args+=("$arg")
+        fi
+    done
+    set -- "${args[@]}"
 fi
 # Keep the legacy backends launchable when a profile enables the newer ray-tracing option.
 # An activity is an explicit launch request, so report when the chosen backend cannot open it.
