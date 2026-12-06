@@ -152,7 +152,16 @@ def report():
     if os.environ.get('DISPLAY'):
         data['display']['gamescope_hdr'] = command('xprop', '-root', 'GAMESCOPE_DISPLAY_HDR_ENABLED')
     data['audio'] = command('pactl', 'list', 'short', 'sinks') or read('/proc/asound/cards')
+    zswap_helper = {'installed': Path('/run/kyty-zswap-helper/control.sock').is_socket()}
+    if (BUNDLE / 'bin/kyty-zswap-lease').is_file():
+        probe = command(str(BUNDLE / 'bin/kyty-zswap-lease'), '--status')
+        if probe:
+            try:
+                zswap_helper = json.loads(probe)
+            except ValueError:
+                pass
     data['optional'] = {'gpu_helper': Path('/run/kyty-lodhw.sock').is_socket(),
+                        'zswap_helper': zswap_helper,
                         'proton': (data_root / 'upscalers/proton/bin/wine').is_file(),
                         'hlx_fsr4': (data_root / 'upscalers/dlls/hlx/amd_fidelityfx_upscaler_vk.dll').is_file(),
                         'hlx_dlss': (data_root / 'upscalers/dlls/hlx-dlss/helixsr.dll').is_file(),

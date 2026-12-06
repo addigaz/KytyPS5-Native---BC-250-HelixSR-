@@ -23,6 +23,8 @@ user_spin_pacer="${KYTY_NATIVE_GPU_SPIN_PACER:-}"
 menu_settings="${KYTYPS5_MENU_SETTINGS:-}"
 graphics_settings="${KYTYPS5_GRAPHICS_SETTINGS:-}"
 graphics_smoke="${KYTY_GRAPHICS_SMOKE_TEST:-}"
+zswap_policy_env="${KYTYPS5_ZSWAP_SHRINKER-}"
+unset KYTYPS5_ZSWAP_SHRINKER
 jitter32="${KYTY_GTA_JITTER32:-1}"
 fg_edge="${KYTY_FRAMEGEN_EDGE:-1}"
 fg_local="${KYTY_FRAMEGEN_LOCAL:-0.5,0.10,0.30}"
@@ -101,16 +103,23 @@ fi
 
 # Identify the game before choosing its presentation backend.
 content_title="$scream_title"
-if [[ "$mode" == upstream && -z "$content_title" ]]; then
-    game_arg= prev=
+game_arg=
+if [[ -z "$game_arg" ]]; then
+    prev=
     for a in "$@"; do
         if [[ "$prev" == --game ]]; then game_arg="$a"; fi
         prev="$a"
     done
-    if [[ -n "$game_arg" ]]; then
-        content_title="$(python3 -I "$bundle_root/prepare-runtime.py" --title "$game_arg")"
-    fi
 fi
+if [[ "$mode" == upstream && -z "$content_title" && -n "$game_arg" ]]; then
+    content_title="$(python3 -I "$bundle_root/prepare-runtime.py" --title "$game_arg")"
+fi
+if [[ -z "$zswap_policy_env" ]]; then
+    zswap_policy="$(python3 -I "$bundle_root/prepare-runtime.py" --zswap-policy "${content_title:-}" "${game_arg:-}" 2>/dev/null || echo auto)"
+else
+    zswap_policy="$zswap_policy_env"
+fi
+case "$zswap_policy" in auto|enabled|disabled) ;; *) zswap_policy=auto ;; esac
 
 # Since 0.1.1 the Helix routes run on the consolidated backend (the Helix hand-off, KYL4, native ray tracing and the
 # same fixes as GTA VI) where that was played: ASTRO BOT and Ghost of Yotei. Marvel's Wolverine and Demon's Souls keep
@@ -711,6 +720,11 @@ done < <(compgen -e)
 if [[ "$dry_run" == "1" ]]; then
     printf 'Profile: %s\nExecutable: %s\nLossless Scaling frame generation: %s\nNative frame generation: %s\n' "$mode" "$selected" "$fg_mode" "${KYTY_FRAMEGEN:-off}"
     printf 'Upscaler profile: %s (upscaler %s, frame generation %s)\n' "${up_profile:-none}" "${up_state:-n/a}" "${up_fg_state:-n/a}"
+    if [[ -x "$bundle_root/bin/kyty-zswap-lease" ]]; then
+        "$bundle_root/bin/kyty-zswap-lease" --policy "$zswap_policy" --title "${content_title:-}" --dry-run
+    else
+        printf 'Zswap shrinker: policy=%s title=%s (lease client unavailable)\n' "$zswap_policy" "${content_title:-unknown}"
+    fi
     printf 'Argument: %q\n' "$@"
     printf 'Remaining Kyty/LSFG environment overrides:\n'
     env | grep -E '^(KYTY_|MAKO_|ENABLE_MAKO|DISABLE_MAKO|NODEVICE_SELECT=|ENABLE_LSFGVK|DISABLE_LSFGVK|LSFGVK_|VK_ADD_IMPLICIT_LAYER_PATH=|VK_LOADER_DEBUG=)' || printf '(none)\n'
@@ -747,12 +761,17 @@ esac
 if [[ "$launch_game" == 1 && -n "${KYTYPS5_LABWC_CONFIG:-}" ]]; then
     "$bundle_root/bin/python3" -I "$bundle_root/session-hdr.py" "$session_hdr"
 fi
-# Warn if host zswap.shrinker_enabled=N: on 16 GB unified BC-250 it traps swapped pages in RAM instead of
-# spilling cold pages to disk swap, causing OOM kills when Helix + FrameGen run alongside ~13-14 GiB GTT.
-if [[ "$launch_game" == 1 && -r /sys/module/zswap/parameters/enabled && -r /sys/module/zswap/parameters/shrinker_enabled ]]; then
+# Per-game zswap shrinker lifecycle (shared across GUI, direct --runtime, and Steam launches).
+# Uses the narrowly scoped opt-in kyty-zswap-helper daemon via kyty-zswap-lease, restoring the exact
+# previous /sys/module/zswap/parameters/shrinker_enabled value on exit, crash, or failed launch.
+zswap_prefix=()
+if [[ "$launch_game" == 1 && -x "$bundle_root/bin/kyty-zswap-lease" ]]; then
+    zswap_prefix=("$bundle_root/bin/kyty-zswap-lease" --policy "$zswap_policy" --title "${content_title:-}" --)
+elif [[ "$launch_game" == 1 && -r /sys/module/zswap/parameters/enabled && -r /sys/module/zswap/parameters/shrinker_enabled ]]; then
     if [[ "$(cat /sys/module/zswap/parameters/enabled 2>/dev/null || true)" == Y ]] &&
-       [[ "$(cat /sys/module/zswap/parameters/shrinker_enabled 2>/dev/null || true)" == N ]]; then
-        echo '[Kyty launcher] Warning: host zswap.shrinker_enabled=N traps swapped pages in RAM and can OOM-kill Helix/FrameGen on 16 GB BC-250; set zswap.shrinker_enabled=1.' >&2
+       [[ "$(cat /sys/module/zswap/parameters/shrinker_enabled 2>/dev/null || true)" == N ]] &&
+       [[ "$zswap_policy" == enabled || ( "$zswap_policy" == auto && ( "$content_title" == PPSA26344 || "$content_title" == PPSA01341 ) ) ]]; then
+        echo '[Kyty launcher] Warning: host zswap.shrinker_enabled=N can OOM-kill Helix/FrameGen on 16 GB BC-250; install opt-in helper via AppRun --install-zswap-helper.' >&2
     fi
 fi
 # Allow swap by default on 16 GB BC-250 so cold host/desktop pages can swap out under heavy GTT pressure.
@@ -760,7 +779,7 @@ fi
 if [[ "$launch_game" == 1 && "${KYTYPS5_NO_SWAP:-0}" == 1 && "${PS5_MINIMAL_SESSION:-0}" != 1 ]] &&
    command -v systemd-run >/dev/null && [[ -r /sys/fs/cgroup/cgroup.controllers ]]; then
     if systemd-run --user --scope --quiet -p MemorySwapMax=0 /bin/sh -c 'p=$(cut -d: -f3 /proc/self/cgroup); test "$(cat "/sys/fs/cgroup$p/memory.swap.max" 2>/dev/null)" = 0' >/dev/null 2>&1; then
-        exec systemd-run --user --scope --quiet -p MemorySwapMax=0 -- "$selected" "$@"
+        exec "${zswap_prefix[@]}" systemd-run --user --scope --quiet -p MemorySwapMax=0 -- "$selected" "$@"
     fi
 fi
-exec "$selected" "$@"
+exec "${zswap_prefix[@]}" "$selected" "$@"

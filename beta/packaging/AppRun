@@ -39,6 +39,8 @@ KytyPS5 Native for AMD BC-250 Linux
   --install-helper           Install/update only the GPU helper (sudo; --prepare-system includes it)
                              Optional --disable-zswap-shrinker changes system-wide swap policy.
                              --install-gaming-mode --allow-session-swap opts out of session swap protection.
+  --install-zswap-helper     Opt-in: install narrowly scoped per-game zswap shrinker helper (sudo)
+  --uninstall-zswap-helper   Remove only the per-game zswap shrinker helper (sudo)
   --uninstall-system         Remove the helper and Minimal Mode (saves and settings are kept)
   --verify                   Run isolated launcher verification
   --runtime [emulator args]  Run the packaged runtime selector
@@ -52,10 +54,12 @@ HELP
         exit 0 ;;
     --doctor) shift; exec "$bundle_root/bin/python3" "$bundle_root/doctor.py" "$@" ;;
     --install-desktop) shift; exec "$bundle_root/bin/python3" "$bundle_root/install-desktop.py" "$@" ;;
-    --install-helper|--install-gaming-mode|--uninstall-system)
+    --install-helper|--install-zswap-helper|--uninstall-zswap-helper|--install-gaming-mode|--uninstall-system)
         action="$1"; shift
         launcher_path="${APPIMAGE:-$bundle_root/AppRun}"
-        if [[ $EUID == 0 ]]; then
+        is_dry=0
+        for a in "$@"; do [[ "$a" == --dry-run ]] && is_dry=1; done
+        if [[ $EUID == 0 || $is_dry == 1 ]]; then
             exec "$bundle_root/bin/python3" "$bundle_root/install-system.py" "$action" --launcher "$launcher_path" "$@"
         fi
         # Root cannot always read a user's FUSE mount. Stage the small installer payload first.
@@ -65,6 +69,7 @@ HELP
         mkdir "$install_stage/system"
         case "$action" in
             --install-helper) cp "$bundle_root/system/kyty-lodhw" "$install_stage/system/" ;;
+            --install-zswap-helper) cp "$bundle_root/system/kyty-zswap-helper" "$install_stage/system/" ;;
             --install-gaming-mode) cp -a "$bundle_root/system/session" "$bundle_root/system/session-runtime" "$install_stage/system/" ;;
         esac
         sudo -- /usr/bin/python3 "$install_stage/install-system.py" "$action" --payload "$install_stage" --launcher "$launcher_path" --user "$(id -un)" "$@"

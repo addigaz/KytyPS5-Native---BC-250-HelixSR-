@@ -373,6 +373,43 @@ def title(game_arg):
         print(param.get('titleId', ''))
     except (OSError, ValueError, KeyError): return
 
+def zswap_policy(title_id, game_path=''):
+    """Resolve persisted per-game/global zswap_shrinker policy (auto|enabled|disabled) for direct/Steam --runtime launches."""
+    profile_root = Path(os.environ.get('KYTYPS5_PROFILE_ROOT') or
+                        Path(os.environ.get('KYTYPS5_CONFIG_ROOT') or
+                             Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'KytyPS5-Beta') / 'profiles')
+    valid = {'auto', 'enabled', 'disabled'}
+    result = 'auto'
+    layers = [profile_root / 'global.json']
+    if game_path:
+        raw = game_path.split('!', 1)[0]
+        candidates = [raw]
+        try:
+            p = Path(raw)
+            if p.is_dir() and (p / 'eboot.bin').is_file():
+                candidates.append(str(p / 'eboot.bin'))
+        except OSError:
+            pass
+        clean_title = ''.join(ch for ch in (title_id or '') if ch.isalnum()) or 'game'
+        for cand in candidates:
+            try:
+                full = str(Path(cand).resolve())
+            except OSError:
+                full = os.path.abspath(cand)
+            tag = hashlib.sha256(full.encode('utf-8')).hexdigest()[:12]
+            layers.append(profile_root / f'{clean_title}-{tag}.json')
+    for layer in layers:
+        if not layer.is_file():
+            continue
+        try:
+            data = json.loads(layer.read_text(encoding='utf-8'))
+            val = str(data.get('zswap_shrinker', '')).strip().lower()
+            if val in valid:
+                result = val
+        except (OSError, ValueError):
+            pass
+    print(result)
+
 if __name__ == '__main__':
     if sys.argv[1:] == ['--init']: initialize()
     elif len(sys.argv) == 3 and sys.argv[1] == '--astro': astro(sys.argv[2])
@@ -380,6 +417,8 @@ if __name__ == '__main__':
         try: import_hlx_fsr4(Path(sys.argv[2]))
         except (OSError, ValueError, zipfile.BadZipFile, KeyError) as error: raise SystemExit(str(error))
     elif len(sys.argv) == 3 and sys.argv[1] == '--title': title(sys.argv[2])
+    elif len(sys.argv) in (3, 4) and sys.argv[1] == '--zswap-policy':
+        zswap_policy(sys.argv[2], sys.argv[3] if len(sys.argv) == 4 else '')
     elif len(sys.argv) == 3 and sys.argv[1] == '--archive-codec': archive_codec(sys.argv[2])
     elif len(sys.argv) == 3 and sys.argv[1] == '--gta-profile': gta_profile(sys.argv[2])
     elif sys.argv[1:] == ['--mako-config']: mako_config()
