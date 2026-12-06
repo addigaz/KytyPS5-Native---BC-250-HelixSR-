@@ -34,16 +34,80 @@ def sync_bundled_directory(source, target):
             else:staged.rename(target)
         stamp.write_text(tag+'\n')
 
+PATCH_ADDRESS_KEYS = ('source_base', 'relocate_console_immediates', 'restart_only')
+
+def _write_json_atomic(path, doc):
+    tmp = path.with_name(path.name + '.kytyps5-tmp')
+    tmp.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
+    os.replace(tmp, path)
+
+def install_bundled_patch(src, dst):
+    """Bring a bundled cheat file into the user's _Patches folder.
+
+    New file: copied. Existing file of the same game and version: the bundle becomes the base, the user's on/off
+    choice carries over to entries with the same name (or the same writes), and the user's own entries are kept at the
+    end; the previous file is backed up first. A file with other address options (another patch format) is never
+    rewritten: the bundle is put next to it as <name>.new for the user to merge."""
+    new = json.loads(src.read_text(encoding='utf-8'))
+    try:
+        with dst.open('x', encoding='utf-8') as target:
+            target.write(src.read_text(encoding='utf-8'))
+        return
+    except FileExistsError:
+        pass
+    try:
+        old = json.loads(dst.read_text(encoding='utf-8-sig'))
+        old_mods = old['mods']
+        if old.get('id') != new['id'] or old.get('version') != new['version'] or not isinstance(old_mods, list):
+            return
+    except (OSError, ValueError, KeyError, TypeError):
+        return  # unreadable or not a cheat file: the user's, left alone
+    if any(old.get(k) != new.get(k) for k in PATCH_ADDRESS_KEYS):
+        side = dst.with_name(dst.name + '.new')
+        if not side.exists() or side.read_text(encoding='utf-8') != src.read_text(encoding='utf-8'):
+            side.write_text(src.read_text(encoding='utf-8'), encoding='utf-8')
+        return
+
+    def writes(mod):
+        return sorted((str(w.get('offset', '')).upper().removeprefix('0X').lstrip('0'), str(w.get('on', '')).upper())
+                      for w in mod.get('memory', []) if isinstance(w, dict))
+
+    by_name = {m.get('name'): m for m in old_mods if isinstance(m, dict)}
+    by_writes = {}
+    for m in old_mods:
+        if isinstance(m, dict):
+            by_writes.setdefault(repr(writes(m)), m)
+    merged, used = [], set()
+    for mod in new['mods']:
+        mod = dict(mod)
+        prev = by_name.get(mod['name']) or by_writes.get(repr(writes(mod)))
+        if prev is not None:
+            mod['enabled'] = prev.get('enabled', True) is True
+            used.add(id(prev))
+        merged.append(mod)
+    bundled = {repr(writes(m)) for m in merged}
+    for m in old_mods:
+        if isinstance(m, dict) and id(m) not in used and repr(writes(m)) not in bundled:
+            merged.append(m)  # the user's own entry
+    result = dict(new, mods=merged)
+    if result == old:
+        return
+    backup = dst.parent / '.backup'
+    backup.mkdir(exist_ok=True)
+    stamp = (bundle / 'VERSION').read_text().strip() if (bundle / 'VERSION').is_file() else 'previous'
+    target = backup / f'{dst.stem}.before-{stamp}.json'
+    if not target.exists():
+        shutil.copy2(dst, target)
+    _write_json_atomic(dst, result)
+
 def initialize():
     root = data / 'runtime'
     for name in ('_SaveData', '_PipelineCache', '_TempData', '_DownloadData', '_Trophies', '_Patches'):
         (root / name).mkdir(parents=True, exist_ok=True)
     assets = root / 'assets'
     sync_bundled_directory(bundle / 'assets', assets)
-    for f in (bundle / 'patches').glob('*.json'):
-        try:
-            with (root / '_Patches' / f.name).open('x') as target: target.write(f.read_text())
-        except FileExistsError: pass
+    for f in sorted((bundle / 'patches').glob('*.json')):
+        install_bundled_patch(f, root / '_Patches' / f.name)
     config = Path(os.environ['KYTYPS5_CONFIG_ROOT'])
     profiles = Path(os.environ['KYTYPS5_PROFILE_ROOT'])
     profiles.mkdir(parents=True, exist_ok=True)
