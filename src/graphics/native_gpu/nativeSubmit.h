@@ -376,7 +376,8 @@ public:
 			const double tf = NowSec();
 			const bool   ok = m_kfd_tlb_flush ? m_kfd_tlb_flush() : m_gem->FlushKfdTlb();
 			if (ok) {
-				m_kfd_va_changes = changes;
+				m_kfd_va_changes      = changes;
+				m_kfd_flushed_changes = changes;
 				m_gem->ReleaseRetired(changes);
 			}
 			if (m_kfd_tlb_flushes++ < 8 || !ok) {
@@ -386,6 +387,10 @@ public:
 			if (!ok) {
 				return false;
 			}
+		} else if (flush && m_gem->HasRetired() && m_kfd_flushed_changes != 0) {
+			// c955d5b0: buffers retired since the last confirmed flush are released without waiting for the next
+			// VA change (their GTT comes back sooner).
+			m_gem->ReleaseRetired(m_kfd_flushed_changes);
 		}
 		return true;
 	}
@@ -1356,6 +1361,7 @@ private:
 	uint32_t    m_kfd_rings = 0;                     // ring indexes whose submissions go to KFD queues
 	uint32_t    m_kfd_count = 0;                     // KFD queues created (EnableKfdQueues)
 	uint64_t    m_kfd_va_changes = 0;                // GemBacking::VaChanges at the last KFD TLB flush
+	uint64_t    m_kfd_flushed_changes = 0;           // GemBacking::VaChanges at the last successful KFD TLB flush
 	uint32_t    m_kfd_tlb_flushes = 0;
 	std::array<uint32_t, kMaxKfdQueues> m_kfd_priority = [] {
 		std::array<uint32_t, kMaxKfdQueues> a {};
