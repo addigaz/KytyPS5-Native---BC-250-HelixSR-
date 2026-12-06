@@ -20,6 +20,7 @@
 #include <cstring>
 #include <dlfcn.h>
 #include <errno.h>
+#include <poll.h>
 #include <sched.h>
 #include <string>
 #include <sys/socket.h>
@@ -210,7 +211,8 @@ static int RunVulkan(int conn, const Layout& lay, const std::string& vk_dll_path
 	                        VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME, VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME,
 	                        VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME, VK_KHR_16BIT_STORAGE_EXTENSION_NAME,
 	                        VK_KHR_8BIT_STORAGE_EXTENSION_NAME, VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME,
-	                        VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME}) {
+	                        VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME, VK_KHR_EXTERNAL_SEMAPHORE_EXTENSION_NAME,
+	                        VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME}) {
 		if (has_ext(want)) exts.push_back(want);
 	}
 
@@ -294,6 +296,28 @@ static int RunVulkan(int conn, const Layout& lay, const std::string& vk_dll_path
 	auto  host_alloc    = host_gdpa ? reinterpret_cast<HostAllocMem>(host_gdpa(native_device, "vkAllocateMemory")) : nullptr;
 	auto  host_bind     = host_gdpa ? reinterpret_cast<HostBindImg>(host_gdpa(native_device, "vkBindImageMemory")) : nullptr;
 	auto  host_get_fd   = host_gdpa ? reinterpret_cast<HostGetFd>(host_gdpa(native_device, "vkGetMemoryFdKHR")) : nullptr;
+	// KYTY_HLX_EARLY_START: the job is submitted on the host device itself, waiting for the title's fence (a sync_file
+	// imported into a host semaphore). Winevulkan's objects keep the host handle first (as for the device above); the
+	// queue's is checked against the host's own vkGetDeviceQueue. Unavailable: the fence is waited for on the CPU.
+	using HostGetQueue   = void(__attribute__((sysv_abi))*)(VkDevice, uint32_t, uint32_t, VkQueue*);
+	using HostCreateSem  = VkResult(__attribute__((sysv_abi))*)(VkDevice, const VkSemaphoreCreateInfo*, const VkAllocationCallbacks*, VkSemaphore*);
+	using HostImportSem  = VkResult(__attribute__((sysv_abi))*)(VkDevice, const VkImportSemaphoreFdInfoKHR*);
+	using HostCreateFen  = VkResult(__attribute__((sysv_abi))*)(VkDevice, const VkFenceCreateInfo*, const VkAllocationCallbacks*, VkFence*);
+	using HostResetFen   = VkResult(__attribute__((sysv_abi))*)(VkDevice, uint32_t, const VkFence*);
+	using HostWaitFen    = VkResult(__attribute__((sysv_abi))*)(VkDevice, uint32_t, const VkFence*, VkBool32, uint64_t);
+	using HostSubmit     = VkResult(__attribute__((sysv_abi))*)(VkQueue, uint32_t, const VkSubmitInfo*, VkFence);
+	auto  host_get_queue = host_gdpa ? reinterpret_cast<HostGetQueue>(host_gdpa(native_device, "vkGetDeviceQueue")) : nullptr;
+	auto  host_sem_new   = host_gdpa ? reinterpret_cast<HostCreateSem>(host_gdpa(native_device, "vkCreateSemaphore")) : nullptr;
+	auto  host_sem_imp   = host_gdpa ? reinterpret_cast<HostImportSem>(host_gdpa(native_device, "vkImportSemaphoreFdKHR")) : nullptr;
+	auto  host_fen_new   = host_gdpa ? reinterpret_cast<HostCreateFen>(host_gdpa(native_device, "vkCreateFence")) : nullptr;
+	auto  host_fen_reset = host_gdpa ? reinterpret_cast<HostResetFen>(host_gdpa(native_device, "vkResetFences")) : nullptr;
+	auto  host_fen_wait  = host_gdpa ? reinterpret_cast<HostWaitFen>(host_gdpa(native_device, "vkWaitForFences")) : nullptr;
+	auto  host_submit    = host_gdpa ? reinterpret_cast<HostSubmit>(host_gdpa(native_device, "vkQueueSubmit")) : nullptr;
+	auto  host_of        = [](const void* wrapped) { return *reinterpret_cast<const uint64_t*>(reinterpret_cast<const uint64_t*>(wrapped)[1]); };
+	VkQueue     native_queue = VK_NULL_HANDLE;
+	VkSemaphore native_sem   = VK_NULL_HANDLE;
+	VkFence     native_fence = VK_NULL_HANDLE;
+	bool        native_start = false;
 	if (!host_create || !host_alloc || !host_bind || !host_get_fd) {
 		printf("HLX_SERVER FAIL host vk functions\n");
 		return 7;
@@ -415,6 +439,20 @@ static int RunVulkan(int conn, const Layout& lay, const std::string& vk_dll_path
 		CheckVk(vkQueueWaitIdle(queue), "init wait");
 	}
 
+	if ((lay.pad & kLayoutEarlyStart) != 0 && host_get_queue && host_sem_new && host_sem_imp && host_fen_new && host_fen_reset &&
+	    host_fen_wait && host_submit) {
+		VkQueue check = VK_NULL_HANDLE;
+		host_get_queue(native_device, q_family, 0, &check);
+		native_queue = reinterpret_cast<VkQueue>(host_of(queue));
+		VkSemaphoreCreateInfo sci {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+		VkFenceCreateInfo     fci2 {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+		native_start = check != VK_NULL_HANDLE && check == native_queue && host_sem_new(native_device, &sci, nullptr, &native_sem) == VK_SUCCESS &&
+		               host_fen_new(native_device, &fci2, nullptr, &native_fence) == VK_SUCCESS;
+	}
+	if ((lay.pad & kLayoutEarlyStart) != 0) {
+		printf("HLX_SERVER early start: %s\n", native_start ? "the job waits for the title's fence on the GPU"
+		                                                     : "host semaphore import unavailable, the fence is waited for on the CPU");
+	}
 	if (!HlxSendLayoutReply(conn, rep, fds)) return 7;
 
 	CreateFn   ffx_create   = nullptr;
@@ -533,6 +571,8 @@ static int RunVulkan(int conn, const Layout& lay, const std::string& vk_dll_path
 	}
 
 	static const bool timing   = getenv("KYTY_HLX_TIMING") != nullptr;
+	const bool        want_submitted = (lay.pad & kLayoutWantSubmitted) != 0;
+	if (want_submitted) printf("HLX_SERVER early release: a note after each submission\n");
 	float             last_gpu = 0.0f;
 	float             last_hlx = 0.0f;
 	const double      ts_to_ms = dev_props.limits.timestampPeriod * 1e-6;
@@ -648,15 +688,61 @@ static int RunVulkan(int conn, const Layout& lay, const std::string& vk_dll_path
 		return st;
 	};
 
-	auto execute_and_reply = [&](const Frame& f, unsigned st, uint64_t frame_idx, bool sample_ts, double c0, double c1, double prep_ms) -> bool {
+	auto execute_and_reply = [&](const Frame& f, unsigned st, uint64_t frame_idx, bool sample_ts, double c0, double c1, double prep_ms,
+	                             int wait_fd = -1) -> bool {
 		const uint32_t slot = (uint32_t)(frame_idx & 1u);
-		CheckVk(vkResetFences(device, 1, &fence), "reset fence");
-		VkSubmitInfo si {VK_STRUCTURE_TYPE_SUBMIT_INFO};
-		si.commandBufferCount = 1;
-		si.pCommandBuffers    = &cmd_buf[slot];
-		VkResult     sr       = vkQueueSubmit(queue, 1, &si, fence);
+		// KYTY_HLX_EARLY_START: the title's fence goes into the host semaphore and the job waits for it on the GPU; if the
+		// import fails, the fence is waited for here first.
+		bool on_host = false;
+		if (wait_fd >= 0 && native_start) {
+			VkImportSemaphoreFdInfoKHR imp {VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR};
+			imp.semaphore  = native_sem;
+			imp.flags      = VK_SEMAPHORE_IMPORT_TEMPORARY_BIT;
+			imp.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
+			imp.fd         = wait_fd;
+			if (host_sem_imp(native_device, &imp) == VK_SUCCESS) {
+				on_host = true; // the semaphore owns the fd now
+				wait_fd = -1;
+			}
+		}
+		if (wait_fd >= 0) {
+			pollfd pf {wait_fd, POLLIN, 0};
+			poll(&pf, 1, 2000);
+			close(wait_fd);
+		}
+		VkResult sr;
+		if (on_host) {
+			host_fen_reset(native_device, 1, &native_fence);
+			VkPipelineStageFlags stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+			VkCommandBuffer      ncb   = reinterpret_cast<VkCommandBuffer>(host_of(cmd_buf[slot]));
+			VkSubmitInfo         si {VK_STRUCTURE_TYPE_SUBMIT_INFO};
+			si.waitSemaphoreCount = 1;
+			si.pWaitSemaphores    = &native_sem;
+			si.pWaitDstStageMask  = &stage;
+			si.commandBufferCount = 1;
+			si.pCommandBuffers    = &ncb;
+			sr = host_submit(native_queue, 1, &si, native_fence);
+		} else {
+			CheckVk(vkResetFences(device, 1, &fence), "reset fence");
+			VkSubmitInfo si {VK_STRUCTURE_TYPE_SUBMIT_INFO};
+			si.commandBufferCount = 1;
+			si.pCommandBuffers    = &cmd_buf[slot];
+			sr = vkQueueSubmit(queue, 1, &si, fence);
+		}
 		const double c2       = HlxNow();
-		VkResult     wr       = (sr == VK_SUCCESS) ? vkWaitForFences(device, 1, &fence, VK_TRUE, 500000000ULL) : sr;
+		// KYTY_HLX_EARLY_RELEASE (Layout.pad & kLayoutWantSubmitted): Kyty releases the rest of its frame now, its CS
+		// waiting in the kernel for this job's fence on the shared output image; Done still follows.
+		if (sr == VK_SUCCESS && want_submitted) {
+			Submitted sub {kSubmittedMagic, (lay.pad & kLayoutEarlyStart) != 0 ? 2 : 0, f.id}; // status bit 1: takes kGoFenceMagic
+			ssize_t   ss;
+			do {
+				ss = send(conn, &sub, sizeof(sub), MSG_NOSIGNAL);
+			} while (ss < 0 && errno == EINTR);
+		}
+		// (2 s when the job also waits for the title's fence: the title's GPU work up to the boundary comes first)
+		VkResult wr = sr != VK_SUCCESS ? sr
+		              : on_host        ? host_fen_wait(native_device, 1, &native_fence, VK_TRUE, 2000000000ULL)
+		                               : vkWaitForFences(device, 1, &fence, VK_TRUE, 500000000ULL);
 		const double c3       = HlxNow();
 
 		Done done {kDoneMagic, (st == 0 && wr == VK_SUCCESS) ? 0 : -1, f.id, last_gpu, last_hlx, 0, 0};
@@ -667,6 +753,8 @@ static int RunVulkan(int conn, const Layout& lay, const std::string& vk_dll_path
 				last_hlx          = (float)((ts[2] - ts[1]) * ts_to_ms);
 				done.gpu_ms_total = last_gpu;
 				done.gpu_ms_hlx   = last_hlx;
+				done.gpu_ts_begin = ts[0]; // Kyty splits its stall with these (same clock as its stall stamps)
+				done.gpu_ts_end   = ts[3];
 			}
 		}
 		done.cpu_ms = (float)(HlxNow() - c0);
@@ -694,6 +782,15 @@ static int RunVulkan(int conn, const Layout& lay, const std::string& vk_dll_path
 		return done.status == 0;
 	};
 
+	// KYTY_HLX_RT=1: the frame loop (recv Go -> submit -> fence -> Done) runs SCHED_FIFO 15, as Kyty's hand-off worker
+	// does, so a game whose threads are real time cannot delay the helper's wake-ups. Set after the setup, which may be
+	// long, and with SCHED_RESET_ON_FORK. Needs RLIMIT_RTPRIO (inherited from Kyty).
+	if (const char* rt = getenv("KYTY_HLX_RT"); rt != nullptr && strcmp(rt, "1") == 0) {
+		struct sched_param sp {};
+		sp.sched_priority = 15;
+		const int r       = sched_setscheduler(0, SCHED_FIFO | 0x40000000 /* SCHED_RESET_ON_FORK */, &sp);
+		printf("HLX_SERVER KYTY_HLX_RT: frame loop %s\n", r == 0 ? "SCHED_FIFO 15" : strerror(errno));
+	}
 	bool     prepared       = false;
 	uint64_t prep_id        = 0;
 	Frame    prep_f {};
@@ -707,10 +804,41 @@ static int RunVulkan(int conn, const Layout& lay, const std::string& vk_dll_path
 			GoMsg g;
 		} msg {};
 		ssize_t got;
-		do {
-			got = recv(conn, &msg, sizeof(msg), 0);
-		} while (got < 0 && errno == EINTR);
+		int     msg_fd = -1;
+		{
+			iovec  iov {&msg, sizeof(msg)};
+			char   ctl[CMSG_SPACE(sizeof(int))] {};
+			msghdr mh {};
+			mh.msg_iov        = &iov;
+			mh.msg_iovlen     = 1;
+			mh.msg_control    = ctl;
+			mh.msg_controllen = sizeof(ctl);
+			do {
+				got = recvmsg(conn, &mh, MSG_CMSG_CLOEXEC);
+			} while (got < 0 && errno == EINTR);
+			if (got > 0) {
+				if (cmsghdr* c = CMSG_FIRSTHDR(&mh); c != nullptr && c->cmsg_type == SCM_RIGHTS && c->cmsg_len == CMSG_LEN(sizeof(int))) {
+					memcpy(&msg_fd, CMSG_DATA(c), sizeof(int));
+				}
+			}
+		}
 		if (got == 0) break;
+		if (got == (ssize_t)sizeof(GoMsg) && msg.g.magic == kGoFenceMagic) {
+			// KYTY_HLX_EARLY_START: the prepared job goes now, waiting for the title's fence (msg_fd).
+			const double c0 = HlxNow();
+			if (!prepared || msg.g.id != prep_id || msg_fd < 0) {
+				if (msg_fd >= 0) close(msg_fd);
+				prepared = false;
+				Done bad {kDoneMagic, -1, msg.g.id, last_gpu, last_hlx, 0, 0};
+				send(conn, &bad, sizeof(bad), MSG_NOSIGNAL);
+				continue;
+			}
+			prepared = false;
+			if (!execute_and_reply(prep_f, prep_st, frames, prep_sample_ts, c0, c0, prep_record_ms, msg_fd)) break;
+			frames++;
+			continue;
+		}
+		if (msg_fd >= 0) close(msg_fd); // (no other message carries one)
 		if (got == (ssize_t)sizeof(GoMsg) && msg.g.magic == kGoMagic) {
 			if (msg.g.cancel != 0) {
 				if (prepared && msg.g.id == prep_id) prepared = false;

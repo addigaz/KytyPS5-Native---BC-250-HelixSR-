@@ -4141,6 +4141,7 @@ public:
 		if (m_stream != StreamState::Off) {
 			StreamFlushLocked(m_acb_rings ? m_ring_batch[0] : m_batch);
 		}
+		m_end_at_boundary = false; // (it applied to this flush, which holds the boundary's piece)
 		if (!m_acb_rings) {
 			SubmitBatchLocked();
 			return;
@@ -4205,6 +4206,45 @@ public:
 		m_stream       = StreamState::Head;
 		m_stream_final = false;
 	}
+	// KYTY_HLX_EARLY_RELEASE: the next gfx CS waits in the kernel for `sync_file` (the HLX helper's job), see
+	// NativeSubmitter::SetGfxInFence. False: no submitter, the native path is off, or the import was refused.
+	bool SetGfxInFence(int sync_file) {
+		std::lock_guard<std::mutex> lock(m_mutex);
+#if KYTY_GEM_BACKING_SUPPORTED
+		// Only the ring of slot 0, the title's graphics queue, where the boundary's rest goes (its chain, SlotTarget(0)).
+		return m_submitter != nullptr && !m_disabled && m_submitter->SetGfxInFence(sync_file, 1u << SlotTarget(0).ring);
+#else
+		(void)sync_file;
+		return false;
+#endif
+	}
+	// KYTY_HLX_EARLY_START: a piece with the native upscaler's boundary point went into slot `slot`'s batch. When that
+	// batch's job is submitted (a CS, or a part of the open stream, whose head CS then holds it), its fence goes to the
+	// upscaler (NativeUpscaler::BoundarySubmitted), so the HLX helper's job can wait for it on the GPU.
+	// `end_chain`: the boundary is gated (everything after it is held): the open stream ends right after this piece, so
+	// the job holding it ends at the boundary on its own and the helper's job (waiting for that job's fence) starts at
+	// once, instead of when the worker next publishes the chain's end.
+	void NoteBoundary(uint32_t slot, uint64_t id, bool end_chain) {
+		std::lock_guard<std::mutex> lock(m_mutex);
+		if (slot < kTrackerSlots) {
+			m_boundary_ids[slot].push_back(id);
+		}
+		if (end_chain && slot == 0) {
+			m_end_at_boundary = true;
+		}
+	}
+#if KYTY_GEM_BACKING_SUPPORTED
+	void BoundariesSubmittedLocked(uint32_t slot, uint64_t job_seq, const NativeSubmitter::RingTarget& target) {
+		if (slot >= kTrackerSlots || m_boundary_ids[slot].empty()) {
+			return;
+		}
+		for (const uint64_t id: m_boundary_ids[slot]) {
+			const int fd = target.ip_type == AMDGPU_HW_IP_GFX && m_submitter != nullptr ? m_submitter->ExportFenceSyncFile(job_seq, target) : -1;
+			NativeUpscaler::BoundarySubmitted(id, fd); // takes the fd (-1: nothing, the boundary goes the usual way)
+		}
+		m_boundary_ids[slot].clear();
+	}
+#endif
 	void StreamFinal() {
 		std::lock_guard<std::mutex> lock(m_mutex);
 		m_stream_final = m_stream != StreamState::Off;
@@ -5772,7 +5812,7 @@ private:
 	void StreamFlushLocked(std::vector<uint32_t>& batch) {
 #if KYTY_GEM_BACKING_SUPPORTED
 		if (m_stream == StreamState::Head) {
-			if (m_stream_final || m_disabled || batch.empty()) {
+			if (m_stream_final || m_disabled || batch.empty() || m_end_at_boundary) {
 				NoteStream('x', 0, batch.size(), m_stream_final ? 1 : 0);
 				m_stream = StreamState::Off; // nothing to stream: an ordinary CS
 				return;
@@ -5810,7 +5850,9 @@ private:
 			return v && v[0] == '1';
 		}();
 		const bool changed = renew_on_remap && m_gem->VaChanges() != m_stream_head_generation;
-		if (changed || required_va > m_stream_head_va) {
+		// KYTY_HLX_EARLY_RELEASE (SetGfxInFence): a part appended to the open chain would run without the kernel's wait for
+		// the HLX helper's job; end the chain and send it as a CS, which waits.
+		if (changed || required_va > m_stream_head_va || m_submitter->GfxInFencePending(SlotTarget(0).ring)) {
 			PublishStreamLocked(m_stream_pending, 0, 0);
 			m_stream       = StreamState::Off;
 			m_cp_stream_on = false;
@@ -5836,7 +5878,7 @@ private:
 			return;
 		}
 		// A buffer created since the head CS is not in its BO list: end the chain there.
-		const bool end = m_stream_final || m_disabled || m_gem->CreatedHandles().size() != m_stream_handles;
+		const bool end = m_stream_final || m_disabled || m_gem->CreatedHandles().size() != m_stream_handles || m_end_at_boundary;
 		std::vector<uint32_t> ib;
 		AppendStreamDoneLocked(ib, m_stream_pending); // also in an empty chunk, or PublishStreamLocked would wait for it
 		const size_t done_dw = ib.size();
@@ -5887,6 +5929,7 @@ private:
 			nanosleep(&nap, nullptr);
 		}
 		PublishStreamLocked(m_stream_pending, va, ib.size(), true, va != 0 && !m_p0_batches[0].empty());
+		BoundariesSubmittedLocked(0, m_stream_head_seq, SlotTarget(0)); // the head CS's job holds this part
 		if (AuditOn()) { // the head's job goes on, and its waits are the GPU's from now on
 			Audit().StreamPart(m_audit_batch[0], NowSecShadow(), ib.size(), end);
 			m_audit_batch[0] = {};
@@ -5924,6 +5967,12 @@ private:
 			batch.clear();
 			if (cs != nullptr) {
 				cs->Reset();
+			}
+			if (slot < kTrackerSlots) {
+				for (const uint64_t id: m_boundary_ids[slot]) {
+					NativeUpscaler::BoundarySubmitted(id, -1);
+				}
+				m_boundary_ids[slot].clear();
 			}
 			return;
 		}
@@ -6004,6 +6053,7 @@ private:
 		if (slot < kTrackerSlots) {
 			m_slot_fence[slot] = SlotFence {r.seq, target.ip_type, target.ring};
 		}
+		BoundariesSubmittedLocked(slot, r.seq, target);
 		if (GfxSlot(slot) && target.ip_type == AMDGPU_HW_IP_GFX) {
 			WatchNoteGfxJob(target.ring, r.seq);
 		}
@@ -7570,6 +7620,8 @@ private:
 	bool        m_stream_ready      = false;  // the counter in the scratch page has been zeroed
 	uint32_t    m_stream_counter    = 0;      // the last value the CP has been or will be told to wait for
 	uint32_t    m_stream_pending    = 0;      // the trampoline the CP waits for now
+	std::array<std::vector<uint64_t>, kTrackerSlots> m_boundary_ids; // KYTY_HLX_EARLY_START: NoteBoundary
+	bool        m_end_at_boundary   = false;  // KYTY_HLX_EARLY_START: the next stream flush ends the chain (NoteBoundary)
 	uint64_t    m_stream_head_seq   = 0;
 	uint64_t    m_stream_head_va    = 0;
 	uint64_t    m_stream_head_generation = 0;
@@ -9606,6 +9658,13 @@ private:
 				                               AuditPiece {queue, m_slot_seq[slot], audit ? static_cast<uint32_t>(m_audit_recs.size()) : 0u},
 				                               p.p0_chunk, (p.p0_first ? 1u : 0u) | (p.p0_last ? 2u : 0u) | (p.seg.held ? 4u : 0u));
 				m_appended = true;
+				if (NativeUpscaler::EarlyStartWanted()) {
+					for (const auto& e: entries) {
+						if (e.point.kind == TrackerPoint::Kind::UpscalerBoundary) {
+							Shadow::Instance().NoteBoundary(slot, e.point.addr, NativeUpscaler::BoundaryGated(e.point.addr));
+						}
+					}
+				}
 				if (audit && !m_audit_recs.empty()) {
 					Audit().Waits(m_audit_recs); // after the append: a batch it flushed is not their job
 				}
@@ -10138,6 +10197,10 @@ void ShadowEnqueue(const uint32_t* buffer, uint32_t size_in_dwords, uint32_t que
 
 void ShadowWakeHeld() {
 	LabelPipeline::Instance().WakeHeld();
+}
+
+bool ShadowSetGfxInFence(int sync_file) {
+	return Shadow::Instance().SetGfxInFence(sync_file);
 }
 
 bool ShadowDmabufPieces(uint64_t vaddr, uint64_t size, std::vector<NativeDmabufPiece>& out) {
