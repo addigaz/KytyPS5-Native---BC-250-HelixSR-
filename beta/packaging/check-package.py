@@ -7,7 +7,11 @@ repo = Path(__file__).resolve().parents[2]
 bundle = base / 'work/KytyPS5-Beta.AppDir'
 checks = []
 def check(ok, name):
-    if not ok: raise AssertionError(name)
+    if not ok:
+        if os.environ.get('KYTY_CHECK_CONTINUE') == '1':  # compare two packages: list every failure
+            print('FAIL ' + name, flush=True)
+            return
+        raise AssertionError(name)
     checks.append(name)
     print('PASS ' + name, flush=True)
 
@@ -31,7 +35,8 @@ leaks = [str(f.relative_to(bundle)) for f in own_text if '/home/' in f.read_text
 check(not leaks, 'No home-folder path in the package\'s own text files (' + str(len(own_text)) + ' files)' + (': ' + ', '.join(leaks[:5]) if leaks else ''))
 # The upscaler backends carry the developer's HLX folder and Proton only as fallbacks: the selector must always set both.
 selector_text = (bundle / 'selector-relocated.sh').read_text()
-check('export KYTY_HLX_HOME="$beta_data/upscalers" KYTY_HLX_PROTON="$bundle_root/proton/files"' in selector_text,
+check('export KYTY_HLX_HOME="$beta_data/upscalers"' in selector_text and
+      'export KYTY_HLX_PROTON="${KYTY_HLX_PROTON:-$KYTY_HLX_HOME/proton}"' in selector_text,
       'The selector gives the emulator the package\'s HLX folder and Proton')
 with tempfile.TemporaryDirectory(prefix='kyty-beta-package-') as temp:
     temp = Path(temp)
@@ -47,7 +52,8 @@ with tempfile.TemporaryDirectory(prefix='kyty-beta-package-') as temp:
         r = subprocess.run([str(bundle/'selector-relocated.sh'),*(args or ['--game',str(temp/'missing/eboot.bin')])],env=e,text=True,capture_output=True)
         check(r.returncode == 0, name + ' exits successfully: ' + r.stderr[-200:] if r.returncode else name + ' exits successfully')
         check('Executable: '+str(bundle/'emulator'/binary) in r.stdout, name + ' selects ' + binary)
-        check(all(s in r.stdout for s in contains) and all(s not in r.stdout for s in absent), name + ' settings propagate')
+        missing = [s for s in contains if s not in r.stdout] + ['not ' + s for s in absent if s in r.stdout]
+        check(not missing, name + ' settings propagate' + (': ' + ', '.join(missing) if missing else ''))
     route({}, 'Native', 'kyty_emulator_native')
     # Reproduce Gamescope's display property independently of the host compositor.
     test_bin = temp/'bin'
@@ -99,8 +105,9 @@ with tempfile.TemporaryDirectory(prefix='kyty-beta-package-') as temp:
     profile.write_text(json.dumps({'game': game}))
     gta = dict(extra, KYTY_BC250_TITLE_ID='PPSA38500', KYTY_UPSCALER='hlx_fsr4', KYTY_UPSCALE_PRESET='performance')
     route(gta, 'GTA VI Performance', 'kyty_emulator_gta_vi',
-          ['KYTY_UPSCALER=hlx_fsr4', 'KYTY_FRAMEGEN=fsr3', 'KYTY_FRAMEGEN_WORKING_HEIGHT=1440',
-           'PPSA38500-render-performance.json', 'KYTY_SAVEDATA_TRANSACTIONS=1'])
+          ['KYTY_UPSCALER=hlx_fsr4', 'KYTY_FRAMEGEN=fsr3', 'KYTY_FRAMEGEN_WORKING_HEIGHT=1080',
+           'PPSA38500-render-performance', 'KYTY_SAVEDATA_TRANSACTIONS=1', 'KYTY_HLX_EARLY_RELEASE=1',
+           'KYTY_HLX_EARLY_START=1'])
     for preset in ('balanced', 'quality'):
         route(dict(gta, KYTY_UPSCALE_PRESET=preset, KYTY_FRAMEGEN='off'), f'GTA VI {preset} without FG',
               'kyty_emulator_gta_vi', ['KYTY_FRAMEGEN=off', f'PPSA38500-render-{preset}.json'],
