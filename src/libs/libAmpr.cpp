@@ -2317,7 +2317,7 @@ private:
 #endif
 						for (size_t i = start; i < end; i++) {
 							const auto& cmd = barrier->commands[i];
-							const int   rc  = ExecuteCommand(cmd);
+							const int   rc  = RunRecord(*barrier, cmd, true);
 							LogCommand(cmd, rc, barrier->priority);
 							ran++;
 							if (rc != OK) {
@@ -2326,6 +2326,21 @@ private:
 								break;
 							}
 						}
+#if KYTY_PLATFORM == KYTY_PLATFORM_LINUX && KYTY_GEM_BACKING_SUPPORTED
+						const bool   stats    = AmmStatsOn();
+						const double flush_t0 = stats ? NowSeconds() : 0.0;
+						const auto   flush_h0 = stats ? Libs::Graphics::NativeGpu::t_host_calls : Libs::Graphics::NativeGpu::HostCallTimes {};
+						defer_va.Flush();
+						if (stats) {
+							const double flush_dt = NowSeconds() - flush_t0;
+							const auto&  flush_h1 = Libs::Graphics::NativeGpu::t_host_calls;
+							using K               = Libs::Graphics::NativeGpu::HostCallTimes;
+							g_u1.flush_time.Add(flush_dt * 1e6);
+							g_u1.batch_maps.Add(ran);
+							barrier->seg_waits += static_cast<uint32_t>(flush_h1.n[K::VaWait] - flush_h0.n[K::VaWait]);
+							barrier->seg_wait_s += flush_h1.s[K::VaWait] - flush_h0.s[K::VaWait];
+						}
+#endif
 					}
 					lock.lock();
 					barrier->busy = false;
@@ -2335,6 +2350,11 @@ private:
 					barrier->cursor += ran;
 					g_queue_order.MapperRan(barrier->seq, barrier->cursor);
 					PokeOther();
+					if (AmmStatsOn()) {
+						lock.unlock();
+						U1StatsMaybePrint();
+						lock.lock();
+					}
 					continue;
 				}
 				const auto& command = barrier->commands[barrier->cursor];
