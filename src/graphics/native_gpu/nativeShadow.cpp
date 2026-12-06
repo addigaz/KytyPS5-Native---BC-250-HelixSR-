@@ -9659,9 +9659,16 @@ private:
 				                               p.p0_chunk, (p.p0_first ? 1u : 0u) | (p.p0_last ? 2u : 0u) | (p.seg.held ? 4u : 0u));
 				m_appended = true;
 				if (NativeUpscaler::EarlyStartWanted()) {
+					// KYTY_HLX_END_AT_BOUNDARY=1 (off by default, measured only briefly): end the stream chain right
+					// after a gated boundary piece instead of when the worker next publishes the chain's end.
+					static const bool end_at_boundary = [] {
+						const char* e = std::getenv("KYTY_HLX_END_AT_BOUNDARY");
+						return e != nullptr && e[0] == '1';
+					}();
 					for (const auto& e: entries) {
 						if (e.point.kind == TrackerPoint::Kind::UpscalerBoundary) {
-							Shadow::Instance().NoteBoundary(slot, e.point.addr, NativeUpscaler::BoundaryGated(e.point.addr));
+							Shadow::Instance().NoteBoundary(slot, e.point.addr,
+							                                end_at_boundary && NativeUpscaler::BoundaryGated(e.point.addr));
 						}
 					}
 				}

@@ -24,6 +24,9 @@
 #include "loader/elf.h"
 #include "loader/gamePatch.h"
 #include "loader/graphicsSettings.h"
+#if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
+#include "loader/astroTiming.h" // ASTRO BOT 01.018 elapsed-time fix (KYTY_ASTRO_DECOUPLE=1)
+#endif
 #include "loader/guestInstructionPatcher.h"
 #include "loader/jit.h"
 #include "loader/symbolDatabase.h"
@@ -1482,6 +1485,10 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 	const auto libc_path = Libs::LibKernel::FileSystem::GetRealFilename("/app0/sce_module/libc.prx");
 	auto* libc = Common::File::IsFileExisting(libc_path) ? LoadProgram(libc_path) : nullptr;
 	RelocateAll();
+
+#if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
+	AstroTiming::Install(m_programs.empty() ? nullptr : m_programs.front());
+#endif
 
 	std::filesystem::path render_preset_path;
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER)
