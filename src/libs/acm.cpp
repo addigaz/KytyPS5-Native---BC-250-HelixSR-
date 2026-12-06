@@ -214,9 +214,10 @@ static const AcmFftPlan* acm_plan(uint32_t n) { // (under g_acm_conv_mutex)
 struct AcmSpectra {
 	uint32_t              block_size = 0, block_count = 0;
 	std::vector<float>    re, im;
-	std::vector<uint64_t> tag;   // filters: what the block held when its spectrum was made
-	std::vector<uint8_t>  state; // 0 not made, 1 made, 2 made and all zero
+	std::vector<uint64_t> tag;       // filters: what the block held when its spectrum was made
+	std::vector<uint8_t>  state;     // 0 not made, 1 made, 2 made and all zero
 	uint32_t              check = 0; // filters: which eighth of the blocks this job re-reads (acm_conv_run)
+	uint64_t              last_used = 0;
 	void Shape(uint32_t size, uint32_t count) {
 		if (size == block_size && count == block_count) {
 			return;
@@ -231,8 +232,29 @@ struct AcmSpectra {
 };
 static std::mutex                                g_acm_conv_mutex;
 static std::unordered_map<uintptr_t, AcmSpectra> g_acm_histories, g_acm_filters;
+static uint64_t g_acm_use_seq = 0, g_acm_cache_evictions = 0;
 static uint64_t g_acm_conv_jobs = 0, g_acm_conv_ns = 0, g_acm_conv_max_ns = 0, g_acm_conv_blocks = 0, g_acm_conv_loud = 0;
 static int64_t  g_acm_conv_report_ms = 0;
+
+// Cap cached FFT spectra / decoded title filters so streamed reverb IRs over multi-hour runs cannot leak host RAM
+// (selective port of Superkeka d61859794 LRU cache cap).
+template <class Map>
+static void acm_evict_old_entries(Map& cache, size_t max_entries = 256) {
+	if (cache.size() <= max_entries) {
+		return;
+	}
+	std::vector<std::pair<uint64_t, uintptr_t>> entries;
+	entries.reserve(cache.size());
+	for (const auto& [addr, val]: cache) {
+		entries.emplace_back(val.last_used, addr);
+	}
+	const size_t evict_count = entries.size() / 2;
+	std::nth_element(entries.begin(), entries.begin() + static_cast<std::ptrdiff_t>(evict_count), entries.end());
+	for (size_t i = 0; i < evict_count; ++i) {
+		cache.erase(entries[i].second);
+	}
+	g_acm_cache_evictions += evict_count;
+}
 
 // A filter block's fingerprint: 24 of its words, spread over the block. Enough to see a block the title filled later.
 static uint64_t acm_block_tag(const float* block, uint32_t block_size) {
@@ -501,6 +523,7 @@ static float acm_half(uint16_t h) {
 // a block the title changes is seen as acm_block_tag sees it for the others: at once when new, within 8 jobs otherwise.
 struct AcmTitleFilter {
 	uint32_t              b = 0, blocks = 0, check = 0;
+	uint64_t              last_used = 0;
 	std::vector<float>    samples;
 	std::vector<uint64_t> tag;
 };
@@ -510,6 +533,7 @@ static const unsigned char* acm_title_filter(const unsigned char* base, const ui
                                              const AcmFftPlan& plan) {
 	static std::vector<float> re, im, time;
 	AcmTitleFilter&           f = g_acm_title_filters[reinterpret_cast<uintptr_t>(base)];
+	f.last_used                 = ++g_acm_use_seq;
 	if (f.b != b || f.blocks != blocks) {
 		f.b      = b;
 		f.blocks = blocks;
@@ -712,6 +736,7 @@ static void acm_conv_run(const AcmConvJob& job) {
 			return tail_in;
 		};
 		AcmSpectra& past = g_acm_histories[reinterpret_cast<uintptr_t>(ring)];
+		past.last_used   = ++g_acm_use_seq;
 		past.Shape(b, blocks);
 		// The newest block's spectrum, over [the block before it | it]. Older ones were made when they were the newest;
 		// one this table never saw (the table is younger than the ring) is made from the ring now.
@@ -741,6 +766,7 @@ static void acm_conv_run(const AcmConvJob& job) {
 					filter_slot = static_cast<size_t>(b) * sizeof(float);
 				}
 				AcmSpectra&  response    = g_acm_filters[reinterpret_cast<uintptr_t>(tap_base)];
+				response.last_used       = ++g_acm_use_seq;
 				response.Shape(b, filter.block_count);
 				sum_re.assign(b + 1, 0.0f);
 				sum_im.assign(b + 1, 0.0f);
@@ -829,6 +855,10 @@ static void acm_conv_run(const AcmConvJob& job) {
 		}
 	}
 
+	acm_evict_old_entries(g_acm_histories);
+	acm_evict_old_entries(g_acm_filters);
+	acm_evict_old_entries(g_acm_title_filters);
+
 	// KYTY_ACM_STATS=1: the jobs, their cost and how many carried sound, every 10 s.
 	static const bool stats = [] {
 		const char* v = std::getenv("KYTY_ACM_STATS");
@@ -854,7 +884,7 @@ static void acm_conv_run(const AcmConvJob& job) {
 		}
 		std::fprintf(stderr,
 		             "[acm] conv in %.1f s: %llu jobs (%llu with sound), %.1f us each (max %.1f), %.1f blocks a job, %.1f%% of a core%s; "
-		             "%llu waits: start to wait %.1f us, blocked %.1f us (max %.1f)\n",
+		             "%llu waits: start to wait %.1f us, blocked %.1f us (max %.1f); caches h=%zu f=%zu tf=%zu evict=%llu\n",
 		             static_cast<double>(now_ms - g_acm_conv_report_ms) / 1000.0, static_cast<unsigned long long>(g_acm_conv_jobs),
 		             static_cast<unsigned long long>(g_acm_conv_loud), static_cast<double>(g_acm_conv_ns) / 1000.0 / g_acm_conv_jobs,
 		             static_cast<double>(g_acm_conv_max_ns) / 1000.0, static_cast<double>(g_acm_conv_blocks) / g_acm_conv_jobs,
@@ -862,7 +892,8 @@ static void acm_conv_run(const AcmConvJob& job) {
 		             acm_async() ? " (on the ACM thread)" : "", static_cast<unsigned long long>(waits),
 		             waits != 0 ? static_cast<double>(gap_ns) / 1000.0 / static_cast<double>(waits) : 0.0,
 		             waits != 0 ? static_cast<double>(wait_ns) / 1000.0 / static_cast<double>(waits) : 0.0,
-		             static_cast<double>(wait_max_ns) / 1000.0);
+		             static_cast<double>(wait_max_ns) / 1000.0, g_acm_histories.size(), g_acm_filters.size(),
+		             g_acm_title_filters.size(), static_cast<unsigned long long>(g_acm_cache_evictions));
 		g_acm_conv_jobs = g_acm_conv_ns = g_acm_conv_max_ns = g_acm_conv_blocks = g_acm_conv_loud = 0;
 		g_acm_conv_report_ms = now_ms;
 	}
