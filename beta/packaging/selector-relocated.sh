@@ -58,11 +58,9 @@ export DISABLE_MAKO=1 DISABLE_MAKO_SPATIAL_SCALING=1
 export DISABLE_LSFGVK=1 DISABLE_LSFGVK_EXPERIMENTAL=1
 
 upstream="$bundle_root/emulator/kyty_emulator_native"
-# Since 0.1.1 every game runs the consolidated backend, upscaler routes included: one core with the Helix hand-off,
-# KYL4, native ray tracing and the same fixes for every game. KYTYPS5_LEGACY_UPSCALER_BACKEND=1 restores the 0.1.0
-# routing (the compatibility upscaler backend for ASTRO BOT, Demon's Souls, Ghost of Yotei and Marvel's Wolverine).
-legacy_upscaler="${KYTYPS5_LEGACY_UPSCALER_BACKEND:-0}"
-if [[ "$legacy_upscaler" != 1 ]]; then upscaler_binary="$upstream"; fi
+# Helix routes: which backend (decided per game once the title is known, below).
+legacy_request="${KYTYPS5_LEGACY_UPSCALER_BACKEND:-}"
+legacy_upscaler=0
 upstream_data="$beta_data/runtime"
 upstream_guard="$bundle_root/emulator/kyty_emulator_guard"
 safe="$bundle_root/emulator/kyty_emulator_fast"
@@ -113,6 +111,17 @@ if [[ "$mode" == upstream && -z "$content_title" ]]; then
         content_title="$(python3 -I "$bundle_root/prepare-runtime.py" --title "$game_arg")"
     fi
 fi
+
+# Since 0.1.1 the Helix routes run on the consolidated backend (the Helix hand-off, KYL4, native ray tracing and the
+# same fixes as GTA VI) where that was played: ASTRO BOT and Ghost of Yotei. Marvel's Wolverine and Demon's Souls keep
+# 0.1.0's compatibility upscaler backend: on the consolidated core Wolverine's Helix is refused (motion vectors in
+# format 56) and it presents at 2 fps, and Demon's Souls' Helix has not been seen working there yet.
+# KYTYPS5_LEGACY_UPSCALER_BACKEND=1 (0.1.0 routing) or 0 (consolidated) forces one backend for every game.
+case "$legacy_request" in
+    0|1) legacy_upscaler="$legacy_request" ;;
+    *) case "$content_title" in PPSA03671|PPSA01341) legacy_upscaler=1 ;; *) legacy_upscaler=0 ;; esac ;;
+esac
+if [[ "$legacy_upscaler" != 1 ]]; then upscaler_binary="$upstream"; fi
 
 # Marvel's Wolverine paces its frames with a compute shader that spins on the GPU clock until a target its CPU
 # computed; on this path every frame then waited a full extra flip interval (15 fps Fidelity, 30-40 Performance).
