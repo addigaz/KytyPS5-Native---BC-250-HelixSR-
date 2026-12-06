@@ -39,7 +39,7 @@ internal static class Verification
             Check(Game.Scan(settings).Count == 1, "Nested library scan deduplicates installs");
             settings.ExcludedGames.Add(eboot); Check(Game.Scan(settings).Count == 0, "Excluded games remain excluded");
             Check(KytyBridge.Options.Select(o => o.Id).Distinct().Count() == KytyBridge.Options.Count, "All native setting IDs are unique");
-            Check(KytyBridge.Options.Count == 121 && KytyBridge.Options.Any(o => o.Id == "upscale_preset") && KytyBridge.Options.Any(o => o.Id == "archive_reader"), "Complete native settings manifest including upscaling");
+            Check(KytyBridge.Options.Count == 122 && KytyBridge.Options.Any(o => o.Id == "upscale_preset") && KytyBridge.Options.Any(o => o.Id == "archive_reader") && KytyBridge.Options.Any(o => o.Id == "zswap_shrinker"), "Complete native settings manifest including upscaling and zswap shrinker");
             Check(KytyBridge.Build(eboot, game.TitleId).Environment["KYTYPS5_ARCHIVE_READER"] == "fast", "Fast archive reader is the default");
             Check(!KytyBridge.Build(eboot, game.TitleId).Environment.ContainsKey("KYTYPS5_RUNTIME_OVERRIDES"), "Default implementation preserves original runtime configuration");
             KytyBridge.Save(game.TitleId, eboot, new Dictionary<string, string> { ["runtime_preset"] = "mastag", ["tuning:KYTY_AMM_SKIP_RESERVED_UNMAP"] = "0" });
@@ -278,6 +278,31 @@ internal static class Verification
             Check(consumed is { ExitCode: 78, Activity: "Mission 1", LogFile: "/tmp/test.log" } &&
                   !File.Exists(LauncherHandoff.ResultPath(handoffDir)),
                 "Close-on-launch handoff result is consumed once on GUI relaunch");
+
+            // Per-game zswap shrinker setting, Auto title resolution, persistence, and status formatting
+            Check(KytyBridge.Build(eboot, game.TitleId).Environment["KYTYPS5_ZSWAP_SHRINKER"] == "auto",
+                "Zswap shrinker defaults to auto and exports KYTYPS5_ZSWAP_SHRINKER");
+            foreach (var policy in new[] { "enabled", "disabled", "auto" })
+            {
+                KytyBridge.Save(game.TitleId, eboot, new Dictionary<string, string> { ["KYTY_NATIVE_GPU_PM4_MODE"] = "upstream", ["zswap_shrinker"] = policy });
+                var zcmd = KytyBridge.Build(eboot, game.TitleId);
+                Check(zcmd.Environment["KYTYPS5_ZSWAP_SHRINKER"] == policy && KytyBridge.Load(game.TitleId, eboot)["zswap_shrinker"] == policy,
+                    $"Per-game zswap shrinker policy '{policy}' persists and survives upstream filtering");
+            }
+            Check(ZswapShrinker.Resolve("auto", "PPSA26344") is { Desired: "Y", Provisional: false }, "Auto enables shrinker for Ghost of Yotei");
+            Check(ZswapShrinker.Resolve("auto", "PPSA01341") is { Desired: "Y", Provisional: true }, "Auto enables shrinker (provisional) for Demon's Souls");
+            Check(ZswapShrinker.Resolve("auto", "PPSA38500") is { Desired: "N", Provisional: false }, "Auto disables shrinker for GTA VI");
+            Check(ZswapShrinker.Resolve("auto", "PPSA21567") is { Desired: "unchanged", Provisional: false }, "Auto leaves host policy unchanged for other titles");
+            Check(ZswapShrinker.Resolve("enabled", "PPSA38500").Desired == "Y" && ZswapShrinker.Resolve("disabled", "PPSA26344").Desired == "N",
+                "Explicit Enabled/Disabled overrides Auto per-title policy");
+            var (unsupBadge, _) = ZswapShrinker.FormatUiStatus("auto", "PPSA26344",
+                new ZswapShrinker.Status("unsupported_kernel", "?", "?", false, "helper_not_installed", false, "unsupported_kernel", 0, null, null));
+            var (readyBadge, _) = ZswapShrinker.FormatUiStatus("auto", "PPSA26344",
+                new ZswapShrinker.Status("ok", "Y", "N", true, "ready", true, "ok", 0, null, null));
+            var (busyBadge, _) = ZswapShrinker.FormatUiStatus("auto", "PPSA38500",
+                new ZswapShrinker.Status("ok", "Y", "Y", true, "ready", true, "ok", 1, "Y", "N"));
+            Check(unsupBadge == "Unsupported kernel" && readyBadge == "Helper ready" && busyBadge == "Busy (conflict)",
+                "Zswap UI status reports unsupported kernel, ready helper, and concurrent lease conflict");
 
             RuntimeTuningVerification.Run(root, previousBundle, Check);
             PerformanceVerification.Run(root, previousBundle, Check);

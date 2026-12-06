@@ -94,6 +94,28 @@ internal sealed partial class ConsoleWindow
                     })) RefreshSettingsFocus("InheritPerformance");
                 }, "InheritPerformance");
 
+        // Per-game (or global default) zswap shrinker control + live host/helper status.
+        content.Children.Add(Text("Host memory & zswap shrinker", 24, "#C6DFFF", FontWeight.SemiBold));
+        var zswapVal = ZswapShrinker.Normalize(_values.GetValueOrDefault(ZswapShrinker.OptionId, "auto"));
+        var zswapStatus = ZswapShrinker.ProbeStatus(zswapVal, _settingsGame?.TitleId);
+        var (statusBadge, statusDetail) = ZswapShrinker.FormatUiStatus(zswapVal, _settingsGame?.TitleId, zswapStatus);
+        var zswapRow = Setting("Zswap shrinker", ZswapShrinker.ChoiceLabel(zswapVal), Describe(ZswapShrinker.OptionId));
+        zswapRow.Name = "ZswapShrinkerSetting";
+        void AdjustZswap(int direction)
+        {
+            using var operation = _audio.Sounds.Operation();
+            var current = ZswapShrinker.Normalize(_values.GetValueOrDefault(ZswapShrinker.OptionId, "auto"));
+            var idx = Array.IndexOf(ZswapShrinker.Choices, current);
+            var next = ZswapShrinker.Choices[(Math.Max(0, idx) + direction + ZswapShrinker.Choices.Length) % ZswapShrinker.Choices.Length];
+            if (!SaveValue(ZswapShrinker.OptionId, next)) return;
+            _audio.Sounds.Request(next == "enabled" ? UiSound.Enable : next == "disabled" ? UiSound.Disable : UiSound.Confirm);
+            RefreshSettingsFocus("ZswapShrinkerSetting");
+        }
+        _adjust[zswapRow] = AdjustZswap;
+        zswapRow.Click += (_, _) => AdjustZswap(1);
+        content.Children.Add(zswapRow);
+        AddReadOnlyRow(content, "Zswap shrinker status", statusBadge, statusDetail);
+
         void Card(int column, string id, string name, string badge, string accent, string panel,
             string description, string strengths, string? tribute = null)
         {

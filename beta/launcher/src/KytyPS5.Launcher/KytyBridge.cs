@@ -91,6 +91,7 @@ internal static class KytyBridge
         new("amd", "AMD CPU patches", "CPU / Controller", "0", ["0","1"], Boolean:true),
 
         new("archive_reader", "Archive reader", "Patches / Advanced", "fast", ["fast","compatibility"]),
+        new("zswap_shrinker", "Zswap shrinker", "Performance", "auto", ["auto","enabled","disabled"]),
         new("patch", "Game patch JSON or XML path (optional)", "Patches / Advanced", ""),
         new("addcont", "DLC directory (optional)", "Patches / Advanced", ""),
         new("shaderlog", "Shader log output", "Patches / Advanced", "Silent", ["Silent","Console","File"], "--shader-log-direction"),
@@ -559,6 +560,7 @@ internal static class KytyBridge
         // and removed by kyty-conditional-emu.sh before the native ELF starts.
         env["KYTY_SHARP_FG_MODE"] = fgMode;
         env["KYTYPS5_ARCHIVE_READER"] = Value("archive_reader") == "compatibility" ? "compatibility" : "fast";
+        env["KYTYPS5_ZSWAP_SHRINKER"] = ZswapShrinker.Normalize(Value("zswap_shrinker"));
         env["KYTYPS5_MENU_SETTINGS"] = ProfileFile(titleId, ebootPath) + ".menu.json";
         env["KYTYPS5_GRAPHICS_SETTINGS"] = ProfileFile(titleId, ebootPath) + ".graphics.json";
 

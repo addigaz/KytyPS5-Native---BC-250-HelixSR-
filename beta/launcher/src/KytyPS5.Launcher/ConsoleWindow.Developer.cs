@@ -9,7 +9,7 @@ internal sealed partial class ConsoleWindow
     private static readonly (string Category, string[] Options)[] DeveloperGroups =
     [
         ("CPU and scheduling", ["KYTY_BC250_CPU_AFFINITY", "KYTY_BC250_CPU_NICE", "amd", "user", "userId"]),
-        ("GPU memory management", []),
+        ("GPU memory management", ["zswap_shrinker"]),
         ("GPU synchronization", []),
         ("APR and AMM asset streaming", []),
         ("Archive processing", ["archive_reader"]),
