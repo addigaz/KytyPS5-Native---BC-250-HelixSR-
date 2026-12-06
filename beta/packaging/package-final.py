@@ -8,6 +8,7 @@ d.mkdir(parents=True,exist_ok=True)
 v=(a/'VERSION').read_text().strip()
 name = {
     '0.1.0': 'KytyPS5-Native-BC-250-0.1.0-x86_64',
+    '0.1.1': 'KytyPS5-Native-BC-250-0.1.1-x86_64',
     '2026.12.03-beta16': 'KytyPS5-BC250-Beta16-x86_64',
 }.get(v, f'KytyPS5-BC250-{v}-x86_64')
 if kind=='manifest':
