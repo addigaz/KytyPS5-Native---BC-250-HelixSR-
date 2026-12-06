@@ -1521,9 +1521,10 @@ static void GuestRtKeepHostThreadsOff() {
 static bool GuestRtOn() {
 	static const bool on = [] {
 		const char* v = std::getenv("KYTY_THREAD_RT");
-		// Both MastaG RT (KYTY_THREAD_RT=1) and Superkeka layout-only (KYTY_THREAD_RT=0) are selectable.
-		// Default stays on (1) unless KYTY_THREAD_RT=0 until measured evidence warrants changing default globally.
-		bool            rt     = v == nullptr || v[0] != '0';
+		// Both Superkeka layout-only (KYTY_THREAD_RT=0, default) and MastaG RT (KYTY_THREAD_RT=1, opt-in) are selectable.
+		// Measured on 7.3.7-2.481: layout-only avoids RT starvation of ksoftirqd/kworker (524 ms AMM p99 spikes in GTA VI,
+		// 611 ms startup watchdog stalls in Ghost of Yotei) and outperforms both RT=1 and RT=1+ksoftirqd FIFO99.
+		bool            rt     = v != nullptr && v[0] == '1';
 		const int       layout = GuestLayoutMode();
 		if (!rt && layout == 0) {
 			return false;
