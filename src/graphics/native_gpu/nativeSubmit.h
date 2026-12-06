@@ -1,4 +1,6 @@
 #ifndef EMULATOR_SRC_GRAPHICS_NATIVE_GPU_NATIVESUBMIT_H_
+
+#include "diagnostics/criticalPath.h"
 #define EMULATOR_SRC_GRAPHICS_NATIVE_GPU_NATIVESUBMIT_H_
 
 #include "graphics/native_gpu/gemBacking.h" // KYTY_GEM_BACKING_SUPPORTED + amdgpu uAPI headers
@@ -811,7 +813,13 @@ public:
 		// within a few attempts; cap it so a persistently bad range still disables the path cleanly.
 		int r = 0;
 		for (int attempt = 0; attempt <= kCsRetries; attempt++) {
-			r = Ioctl(m_drm_fd, DRM_IOCTL_AMDGPU_CS, &cs);
+			if (auto* bracket = Kyty::CriticalPath::cs_bracket) {
+				bracket[0] = Kyty::CriticalPath::Now();
+				r = Ioctl(m_drm_fd, DRM_IOCTL_AMDGPU_CS, &cs);
+				bracket[1] = Kyty::CriticalPath::Now();
+			} else {
+				r = Ioctl(m_drm_fd, DRM_IOCTL_AMDGPU_CS, &cs);
+			}
 			if (r != -EFAULT) {
 				break;
 			}

@@ -1,4 +1,6 @@
 #include "kernel/pthread.h"
+
+#include "diagnostics/criticalPath.h"
 #include "kernel/longWait.h"
 
 #include "common/assert.h"
@@ -1221,6 +1223,7 @@ void PthreadInitSelfForMainThread() {
 #endif
 	g_pthread_self->host_thread_id = os_thread_id;
 	g_pthread_main                 = g_pthread_self;
+	Kyty::CriticalPath::RegisterThread(g_pthread_self->guest.thread_id, os_thread_id, g_pthread_self->name.c_str());
 	GuestRtRegister(g_pthread_self);
 	if (GuestRtOn()) {
 		ApplyGuestAffinity(pthread_self(), g_pthread_self->attr->affinity);
@@ -2268,6 +2271,7 @@ int KYTY_SYSV_ABI PthreadMutexDestroy(PthreadMutex* mutex) {
 }
 
 int KYTY_SYSV_ABI PthreadMutexLock(PthreadMutex* mutex) {
+	Kyty::CriticalPath::WaitScope p0_wait(Kyty::CriticalPath::Wait::Mutex);
 	LongWait long_wait("mutex_lock", mutex, __builtin_return_address(0));
 	// PRINT_NAME();
 
@@ -2309,6 +2313,7 @@ int KYTY_SYSV_ABI PthreadMutexTrylock(PthreadMutex* mutex) {
 
 	EXIT_NOT_IMPLEMENTED(*mutex == nullptr);
 
+	Kyty::CriticalPath::NotePoll(Kyty::CriticalPath::Wait::Mutex);
 	int result = NativeMutexTrylock(*mutex);
 
 	// LOGF("\tmutex trylock: %s, %d\n", (*mutex)->name.c_str(), result);
@@ -2336,6 +2341,7 @@ int KYTY_SYSV_ABI PthreadMutexTimedlock(PthreadMutex* mutex, KernelUseconds usec
 
 	EXIT_NOT_IMPLEMENTED(*mutex == nullptr);
 
+	Kyty::CriticalPath::WaitScope p0_wait(Kyty::CriticalPath::Wait::Mutex);
 	int result = NativeMutexLock(*mutex, &usec);
 
 	switch (result) {
@@ -3382,6 +3388,7 @@ int KYTY_SYSV_ABI PthreadCondSignalto(PthreadCond* cond, Pthread thread) {
 
 int KYTY_SYSV_ABI PthreadCondTimedwait(PthreadCond* cond, PthreadMutex* mutex,
                                        KernelUseconds usec) {
+	Kyty::CriticalPath::WaitScope p0_wait(Kyty::CriticalPath::Wait::Condvar);
 	LongWait long_wait("cond_timedwait", cond, __builtin_return_address(0), usec);
 	// PRINT_NAME();
 
@@ -3467,6 +3474,7 @@ int KYTY_SYSV_ABI PthreadCondTimedwait(PthreadCond* cond, PthreadMutex* mutex,
 
 int KYTY_SYSV_ABI PthreadCondTimedwaitAbs(PthreadCond* cond, PthreadMutex* mutex,
                                           const KernelTimespec* abstime) {
+	Kyty::CriticalPath::WaitScope p0_wait(Kyty::CriticalPath::Wait::Condvar);
 	LongWait long_wait("cond_timedwait_abs", cond, __builtin_return_address(0));
 	// PRINT_NAME();
 
@@ -3549,6 +3557,7 @@ int KYTY_SYSV_ABI PthreadCondTimedwaitAbs(PthreadCond* cond, PthreadMutex* mutex
 }
 
 int KYTY_SYSV_ABI PthreadCondWait(PthreadCond* cond, PthreadMutex* mutex) {
+	Kyty::CriticalPath::WaitScope p0_wait(Kyty::CriticalPath::Wait::Condvar);
 	LongWait long_wait("cond_wait", cond, __builtin_return_address(0));
 	PRINT_NAME();
 
@@ -3701,6 +3710,7 @@ int PthreadGetCurrentPriorityForKernel() {
 }
 
 static void CleanupThread(void* arg) {
+	Kyty::CriticalPath::ExitThread();
 	auto* thread = static_cast<Pthread>(arg);
 
 	LibcInternalExt::RunThreadAtexitDestructors();
@@ -3751,6 +3761,7 @@ static void* RunThread(void* arg) {
 	os_thread_id = GetHostThreadId();
 #endif
 	thread->host_thread_id = os_thread_id;
+	Kyty::CriticalPath::RegisterThread(thread->guest.thread_id, os_thread_id, thread->name.c_str());
 #if KYTY_PLATFORM == KYTY_PLATFORM_LINUX
 	{
 		// A thread created inside a guest signal handler starts with the dispatch signal blocked; its waits no
@@ -4228,6 +4239,7 @@ int KYTY_SYSV_ABI PthreadRename(Pthread thread, const char* name) {
 		             thread->guest.thread_id, name, thread->attr->guest_priority, static_cast<unsigned long long>(thread->attr->affinity));
 	}
 	thread->name = std::string(name);
+	Kyty::CriticalPath::ThreadName(thread->guest.thread_id, thread->host_thread_id, thread->name.c_str());
 
 	return OK;
 }
@@ -4456,6 +4468,7 @@ void KYTY_SYSV_ABI KernelSetThreadDtors(thread_dtors_func_t dtors) {
 }
 
 int KYTY_SYSV_ABI KernelUsleep(KernelUseconds microseconds) {
+	Kyty::CriticalPath::WaitScope p0_wait(Kyty::CriticalPath::Wait::Sleep);
 	LongWait long_wait("usleep", nullptr, __builtin_return_address(0), microseconds);
 	SleepMicroWithSignalPoll(microseconds);
 	return OK;
@@ -4467,6 +4480,7 @@ unsigned int KYTY_SYSV_ABI KernelSleep(unsigned int seconds) {
 }
 
 int KYTY_SYSV_ABI KernelNanosleep(const KernelTimespec* rqtp, KernelTimespec* rmtp) {
+	Kyty::CriticalPath::WaitScope p0_wait(Kyty::CriticalPath::Wait::Sleep);
 	LongWait long_wait("nanosleep", nullptr, __builtin_return_address(0));
 	if (rqtp == nullptr) {
 		return KERNEL_ERROR_EFAULT;

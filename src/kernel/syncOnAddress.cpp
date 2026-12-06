@@ -1,5 +1,7 @@
 #include "kernel/syncOnAddress.h"
 
+#include "diagnostics/criticalPath.h"
+
 #include "common/threads.h"
 #include "libs/errno.h"
 
@@ -129,7 +131,14 @@ int WaitLinux(volatile T* address, T expected, const WaitDeadline& deadline,
 			timeout           = &remaining;
 		}
 
-		const long result = syscall(SYS_futex, word, FUTEX_WAIT_PRIVATE, word_value, timeout, nullptr, 0);
+		long result;
+		{
+			Kyty::CriticalPath::WaitScope p0_wait(Kyty::CriticalPath::Wait::Futex);
+			result = syscall(SYS_futex, word, FUTEX_WAIT_PRIVATE, word_value, timeout, nullptr, 0);
+			if (result < 0 && errno == EAGAIN) {
+				p0_wait.NoBlock();
+			}
+		}
 		if (result == 0) {
 			return OK;
 		}

@@ -1,4 +1,6 @@
 #include "common/abi.h"
+
+#include "diagnostics/criticalPath.h"
 #include "common/aprArchiveCache.h"
 #include "common/archive.h"
 #include "common/assert.h"
@@ -325,11 +327,12 @@ static void SetSubmissionComplete(uint32_t submission_id) {
 	g_submission_cv.notify_all();
 }
 
-static bool CompleteSubmission(uint32_t submission_id) {
+static bool CompleteSubmission(uint32_t submission_id, Kyty::CriticalPath::Wait wait_kind) {
 	std::unique_lock lock(g_mutex);
 	if (!g_submissions.contains(submission_id)) {
 		return false;
 	}
+	Kyty::CriticalPath::WaitScope p0_wait(wait_kind);
 	g_submission_cv.wait(lock, [submission_id] {
 		const auto it = g_submissions.find(submission_id);
 		return it == g_submissions.end() || it->second;
@@ -516,7 +519,7 @@ static int KYTY_SYSV_ABI SubmitCommandBufferAndGetId(void* command_buffer, uint3
 static int KYTY_SYSV_ABI WaitCommandBuffer(uint32_t submission_id) {
 	PRINT_NAME();
 	return KernelSyscallResult(
-	    AprShared::CompleteSubmission(submission_id) ? OK : LibKernel::KERNEL_ERROR_ESRCH);
+	    AprShared::CompleteSubmission(submission_id, Kyty::CriticalPath::Wait::Apr) ? OK : LibKernel::KERNEL_ERROR_ESRCH);
 }
 
 } // namespace Apr
@@ -3788,7 +3791,7 @@ static int KYTY_SYSV_ABI AmmSubmitCommandBufferAndGetResult(void*    command_buf
 
 static int KYTY_SYSV_ABI AmmWaitCommandBufferCompletion(uint32_t submission_id) {
 	PRINT_NAME();
-	return AprShared::CompleteSubmission(submission_id) ? OK : LibKernel::KERNEL_ERROR_ESRCH;
+	return AprShared::CompleteSubmission(submission_id, Kyty::CriticalPath::Wait::Amm) ? OK : LibKernel::KERNEL_ERROR_ESRCH;
 }
 
 } // namespace Ampr

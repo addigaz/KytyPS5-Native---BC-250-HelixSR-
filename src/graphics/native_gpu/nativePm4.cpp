@@ -1,4 +1,6 @@
 #include "graphics/native_gpu/nativePm4.h"
+
+#include "diagnostics/criticalPath.h"
 #include "graphics/native_gpu/nativePassCapture.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
 
@@ -3637,11 +3639,12 @@ Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
 	// SetGpuTimes: the GPU clock when the micro engine starts the buffer (its end at the last segment's
 	// end). A first segment that does nothing is dropped with this clock: that pair stays without its
 	// begin.
+	const uint64_t p0_pair    = Kyty::CriticalPath::gpu_pair;
 	const bool     span_timed = m_time_pairs != 0;
 	const uint64_t span_pair  = m_time_span_va + 16ull * (m_time_spans % (m_time_pairs != 0 ? m_time_pairs : 1u));
 	const uint64_t span_waits = m_time_waits; // GpuSpanInfo: this buffer's timed waits start here
-	if (span_timed) {
-		EmitClockCopy(body, span_pair, m_compute_ring);
+	if (span_timed || p0_pair != 0) {
+		EmitClockCopy(body, p0_pair != 0 ? p0_pair : span_pair, m_compute_ring);
 	}
 	Pm4TranslateStats stats;
 
@@ -8219,6 +8222,9 @@ Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
 	};
 
 	if (labels) {
+		if (p0_pair != 0) {
+			EmitClockEop(body, p0_pair + 8, m_compute_ring);
+		}
 		if (span_timed) {
 			EmitClockEop(body, span_pair + 8, m_compute_ring);
 			m_time_span_info[m_time_spans % m_time_pairs] = {span_waits, m_time_waits};

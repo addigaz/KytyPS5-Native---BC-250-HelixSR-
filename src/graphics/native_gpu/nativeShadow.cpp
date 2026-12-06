@@ -78,6 +78,16 @@ namespace Libs::Graphics::NativeGpu {
 
 namespace {
 
+namespace CpTrace = Kyty::CriticalPath;
+using P0Event = CpTrace::Event;
+
+struct P0Chunk {
+	uint64_t id = 0;
+	uint64_t begin = 0;
+	uint64_t end = 0;
+	uint32_t pair = 0; // 1-based scratch slot, owned by this id until its tail tracker point
+};
+
 double NowSecShadow() {
 	struct timespec ts;
 	clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -1613,7 +1623,7 @@ public:
 		}
 	}
 	bool Submit(std::span<const uint32_t> dcb, bool acb = false, Pm4TranslateResult* out = nullptr,
-	            const std::vector<SourcePiece>* source = nullptr, bool agr = false, AcbTranslation* pre = nullptr) {
+	            const std::vector<SourcePiece>* source = nullptr, bool agr = false, AcbTranslation* pre = nullptr, P0Chunk* p0 = nullptr) {
 		if (!t_va_job) {
 			NoteJobVa(VaDeferredNow(), !acb);
 		}
@@ -1659,7 +1669,13 @@ public:
 			ActivateCpShadowLocked();
 		}
 		SetStage(Stage::Translate, frame);
+		#if KYTY_GEM_BACKING_SUPPORTED
+		const uint64_t p0_gpu_va = p0 != nullptr ? P0GpuPair(*p0, !acb && !agr && pre == nullptr) : 0;
+#endif
 		const double       t_translate = NowSecShadow();
+		if (p0 != nullptr) {
+			p0->begin = CpTrace::Now();
+		}
 		// Command buffers written in chunks (INDIRECT_BUFFER chains, REWIND) are translated as the CP
 		// fetches them. A buffer with `source` comes from TranslateChunks, which inlined it already: a second
 		// pass would only walk it to find nothing to inline.
@@ -1721,7 +1737,20 @@ public:
 			ArmInjectLocked(acb, agr);
 		}
 		const double       t_core      = NowSecShadow();
+		#if KYTY_GEM_BACKING_SUPPORTED
+		if (p0_gpu_va != 0) {
+			CpTrace::gpu_pair = p0_gpu_va;
+		}
+#endif
 		Pm4TranslateResult result      = pre != nullptr ? std::move(pre->result) : tr.Translate(dcb);
+#if KYTY_GEM_BACKING_SUPPORTED
+		if (p0_gpu_va != 0) {
+			CpTrace::gpu_pair = 0;
+		}
+#endif
+		if (p0 != nullptr) {
+			p0->end = CpTrace::Now();
+		}
 		if (result.injected) {
 			std::fprintf(stderr, "native inject: %s at dcb %llu (%s %llu carries it on scratch + %u)\n", InjectName(),
 			             static_cast<unsigned long long>(m_frames), kind, static_cast<unsigned long long>(frame), kInjectOffset);
@@ -4029,7 +4058,8 @@ public:
 	// Native labels: appends a ready segment to the batch FlushBatch submits. `slot` 0 is the gfx
 	// ring; with ACB rings, slot n > 0 is compute ring n - 1. `piece`: what CP shadowing needs to know of it. `audit`:
 	// what KYTY_NATIVE_GPU_AUDIT needs to know of it.
-	void AppendBatch(std::span<const uint32_t> ib, uint32_t slot = 0, const CpShadowPiece& piece = {}, const AuditPiece& audit = {}) {
+	void AppendBatch(std::span<const uint32_t> ib, uint32_t slot = 0, const CpShadowPiece& piece = {}, const AuditPiece& audit = {},
+	                 uint64_t p0_chunk = 0, uint64_t p0_flags = 0) {
 #if KYTY_GEM_BACKING_SUPPORTED
 		std::lock_guard<std::mutex> lock(m_mutex);
 		const uint32_t         ring  = m_acb_rings && slot < kTrackerSlots ? slot : 0;
@@ -4046,6 +4076,9 @@ public:
 			}
 		}
 		// After that flush: the piece is in the next job.
+		if (CpTrace::Get() != nullptr) {
+			P0Append(p0_chunk, p0_flags, ring);
+		}
 		if (AuditOn()) {
 			m_audit_batch[ring].Add(audit, NowSecShadow());
 		}
@@ -4067,7 +4100,35 @@ public:
 		(void)slot;
 		(void)piece;
 		(void)audit;
+		(void)p0_chunk;
+		(void)p0_flags;
 #endif
+	}
+
+	void P0Release(uint32_t pair) {
+#if KYTY_GEM_BACKING_SUPPORTED
+		if (pair != 0) {
+			m_p0_pairs[pair - 1].store(false, std::memory_order_release);
+		}
+#else
+		(void)pair;
+#endif
+	}
+
+	void P0Complete(uint64_t chunk, uint32_t pair, uint64_t observed, uint32_t slot, uint64_t point) {
+		uint64_t begin = 0, end = 0;
+#if KYTY_GEM_BACKING_SUPPORTED
+		if (pair != 0) {
+			const volatile uint64_t* ticks = P0Scratch(pair - 1);
+			begin = ticks[0];
+			end = ticks[1];
+		}
+#endif
+		CpTrace::Get()->Put(P0Event::Tracker, chunk, observed, begin, end, slot, point, pair);
+		// If EOP data is still absent, do not recycle the cell on a tracker observation alone.
+		if (end != 0) {
+			P0Release(pair);
+		}
 	}
 
 	// Pipeline mode: Submit batches IBs; FlushBatch submits them with one CS.
@@ -5577,6 +5638,9 @@ private:
 		if ((m_batch.size() + ib.size() + kCpShadowOff.size()) * 4 > NativeSubmitter::kSlotSize) {
 			SubmitBatchLocked();
 		}
+		if (CpTrace::Get() != nullptr) {
+			P0Append(0, 0, 0);
+		}
 		m_batch.insert(m_batch.end(), ib.begin(), ib.end());
 	}
 
@@ -5636,7 +5700,7 @@ private:
 	// CP past the wait for it. The CPU translates far ahead of the GPU (Stray: well over kStreamTramps
 	// chunks), so first it waits until the CP has left behind the chunk that last used this trampoline;
 	// overwritten early, the CP followed the newer chain and the gfx ring hung.
-	void PublishStreamLocked(uint32_t n, uint64_t va, size_t len, bool wait_for_cp = true) {
+	void PublishStreamLocked(uint32_t n, uint64_t va, size_t len, bool wait_for_cp = true, bool p0_batch = false) {
 		const auto* done = reinterpret_cast<const volatile uint32_t*>(m_submitter->ScratchCpu() + kStreamDoneOffset);
 		if (n > kStreamTramps && wait_for_cp) {
 			const double t0 = NowSecShadow();
@@ -5691,8 +5755,13 @@ private:
 			t[k++] = 0xffff1000u;
 		}
 		__sync_synchronize();
+		const uint64_t p0_before = p0_batch ? CpTrace::Now() : 0;
 		*reinterpret_cast<volatile uint32_t*>(m_submitter->ScratchCpu() + kStreamFlagOffset) = n;
 		__sync_synchronize();
+		if (p0_batch) {
+			const uint64_t after = CpTrace::Now();
+			P0Handoff(0, p0_before, after, 2, n, 0);
+		}
 		if (va == 0) {
 			m_watch_stream_open.store(false, std::memory_order_release);
 		}
@@ -5817,7 +5886,7 @@ private:
 			struct timespec nap = {3, 500000000};
 			nanosleep(&nap, nullptr);
 		}
-		PublishStreamLocked(m_stream_pending, va, ib.size());
+		PublishStreamLocked(m_stream_pending, va, ib.size(), true, va != 0 && !m_p0_batches[0].empty());
 		if (AuditOn()) { // the head's job goes on, and its waits are the GPU's from now on
 			Audit().StreamPart(m_audit_batch[0], NowSecShadow(), ib.size(), end);
 			m_audit_batch[0] = {};
@@ -5849,6 +5918,9 @@ private:
 		// KYTY_NATIVE_GPU_AUDIT: the batch's pieces become this CS job (none: not the label pipeline's).
 		const AuditBatch audit = slot < kTrackerSlots ? std::exchange(m_audit_batch[slot], AuditBatch {}) : AuditBatch {};
 		if (batch.empty() || m_disabled || m_submitter == nullptr || m_stopping.load(std::memory_order_acquire)) {
+			if (!m_p0_batches[slot].empty()) {
+				P0Handoff(slot, 0, CpTrace::Now(), 0, 0, 0);
+			}
 			batch.clear();
 			if (cs != nullptr) {
 				cs->Reset();
@@ -5884,7 +5956,16 @@ private:
 				m_span_cpu[m_span_sub_next % kGpuTimesPairs].second = t;
 			}
 		}
-		NativeSubmitter::Result r       = m_submitter->Submit(batch, handles, m_timeout_sec, target);
+		uint64_t p0_cs[2] {};
+		const bool p0_pending = !m_p0_batches[slot].empty();
+		if (p0_pending) {
+			CpTrace::cs_bracket = p0_cs;
+		}
+		NativeSubmitter::Result r = m_submitter->Submit(batch, handles, m_timeout_sec, target);
+		if (p0_pending) {
+			CpTrace::cs_bracket = nullptr;
+			P0Handoff(slot, p0_cs[0], p0_cs[1], r.submitted ? 1 : 0, r.seq, r.retries);
+		}
 		if (!m_hang_dump.empty() && r.submitted && slot < kTrackerSlots) {
 			// Older submissions on the gfx ring are large and a hang there is caught early; a hung compute
 			// ring keeps receiving work behind the stuck one, so it keeps many more.
@@ -6279,6 +6360,90 @@ private:
 		return (3u << 30u) | (((body_dw - 1u) & 0x3fffu) << 16u) | (op << 8u);
 	}
 
+#if KYTY_GEM_BACKING_SUPPORTED
+	volatile uint64_t* P0Scratch(uint32_t pair) const {
+		return reinterpret_cast<volatile uint64_t*>(m_submitter->ScratchCpu() + kGpuTimesOffset + 16ull * pair);
+	}
+
+	uint64_t P0GpuPair(P0Chunk& chunk, bool main_gfx) {
+		if (!main_gfx || !m_labels || !m_submitter->Async()) {
+			return 0;
+		}
+		auto* recorder = CpTrace::Get();
+		const uint64_t every = recorder->GpuEvery();
+		if (every == 0 || m_trace_gpu) {
+			return 0;
+		}
+		const int fd = m_gem->DrmFd();
+		if (!m_p0_clock_checked) {
+			m_p0_clock_checked = true;
+			drm_amdgpu_info_device info {};
+			drm_amdgpu_info req {};
+			req.return_pointer = reinterpret_cast<uintptr_t>(&info);
+			req.return_size = sizeof(info);
+			req.query = AMDGPU_INFO_DEV_INFO;
+			if (::ioctl(fd, DRM_IOCTL_AMDGPU_INFO, &req) == 0) {
+				m_p0_clock_hz = uint64_t(info.gpu_counter_freq) * 1000;
+				m_p0_bc250 = info.device_id == 0x13fe;
+			}
+			recorder->Put(P0Event::ClockConfig, CpTrace::Now(), m_p0_clock_hz, 64, info.device_id);
+		}
+		// The named BC-250 target uses the gfx10 64-bit 100 MHz counter. A different or
+		// unavailable rate leaves CPU-only data.
+		if (!m_p0_bc250 || m_p0_clock_hz != 100000000) {
+			return 0;
+		}
+		const uint64_t now = CpTrace::Now();
+		if (now >= m_p0_cal_after) {
+			drm_amdgpu_info req {};
+			uint64_t ticks = 0;
+			req.return_pointer = reinterpret_cast<uintptr_t>(&ticks);
+			req.return_size = sizeof(ticks);
+			req.query = AMDGPU_INFO_TIMESTAMP;
+			const uint64_t before = CpTrace::Now();
+			const int ret = ::ioctl(fd, DRM_IOCTL_AMDGPU_INFO, &req);
+			const uint64_t after = CpTrace::Now();
+			m_p0_cal_after = after + 1000000000;
+			recorder->Put(P0Event::Calibration, before, after, ticks, m_p0_clock_hz, ret == 0);
+		}
+		if (m_p0_sample_next++ % every != 0) {
+			return 0;
+		}
+		const uint32_t slot = m_p0_slot_next++ % kGpuTimesPairs;
+		if (m_p0_pairs[slot].exchange(true, std::memory_order_acquire)) {
+			recorder->Put(P0Event::Unobserved, chunk.id, now, 3); // Never reuse an outstanding slot.
+			return 0;
+		}
+		auto* ticks = P0Scratch(slot);
+		ticks[0] = 0;
+		ticks[1] = 0;
+		chunk.pair = slot + 1;
+		return m_submitter->ScratchVa() + kGpuTimesOffset + 16ull * slot;
+	}
+
+	void P0Append(uint64_t chunk, uint64_t flags, uint32_t ring) {
+		auto* recorder = CpTrace::Get();
+		const uint64_t piece = ++m_p0_ring_order[ring];
+		const uint64_t now = CpTrace::Now();
+		recorder->Put(P0Event::Append, chunk, piece, now, ring, flags);
+		auto& batch = m_p0_batches[ring];
+		if (batch.size() == 4096) {
+			recorder->Put(P0Event::Unobserved, chunk, now, 4);
+			return;
+		}
+		batch.push_back(piece);
+	}
+
+	void P0Handoff(uint32_t ring, uint64_t before, uint64_t after, uint64_t kind, uint64_t sequence, uint64_t retries) {
+		auto* recorder = CpTrace::Get();
+		auto& batch = m_p0_batches[ring];
+		for (const uint64_t piece: batch) {
+			recorder->Put(P0Event::Handoff, ring, piece, before, after, kind, sequence, retries);
+		}
+		batch.clear();
+	}
+#endif
+
 	// COPY_DATA SRC_SEL 9 (GPU clock, gpu_counter_freq = 100 MHz on BC-250) -> memory, 64 bit.
 	static constexpr uint32_t kItCopyData       = 0x40;
 	static constexpr uint32_t kTimestampOffset  = 512;
@@ -6294,6 +6459,14 @@ private:
 	static constexpr uint32_t kTrackerOffset    = 1040;
 	static constexpr uint32_t kTrackerStride    = 16;
 	static constexpr uint32_t kTrackerSlots     = 33;
+#if KYTY_GEM_BACKING_SUPPORTED
+	std::array<std::atomic<bool>, kGpuTimesPairs> m_p0_pairs {};
+	std::array<std::vector<uint64_t>, kTrackerSlots> m_p0_batches;
+	std::array<uint64_t, kTrackerSlots> m_p0_ring_order {};
+	uint64_t m_p0_clock_hz = 0, m_p0_cal_after = 0, m_p0_sample_next = 0;
+	uint32_t m_p0_slot_next = 0;
+	bool m_p0_clock_checked = false, m_p0_bc250 = false;
+#endif
 	static constexpr double   kGpuClockHz       = 100e6;
 
 	static void EmitTimestamp(std::vector<uint32_t>& ib, uint64_t va) {
@@ -8002,16 +8175,30 @@ public:
 		Job job {buffer, size_dw, queue, std::move(then), NowSecShadow()};
 		job.trace = trace;
 		job.va    = Shadow::Instance().VaDeferredNow();
+		auto* recorder = buffer != nullptr ? CpTrace::Get() : nullptr;
+		if (recorder != nullptr) {
+			job.p0_parent = job.p0_fragment = recorder->NextId();
+		}
+		auto enqueue = [&](std::deque<Job>& jobs) {
+			const uint64_t before = recorder != nullptr ? CpTrace::Now() : 0;
+			jobs.push_back(std::move(job));
+			if (recorder != nullptr) {
+				auto& queued = jobs.back();
+				queued.p0_ready = CpTrace::Now();
+				recorder->Put(P0Event::Enqueue, queued.p0_parent, before, queue, CpTrace::GuestId(),
+				              size_dw, queued.p0_ready);
+			}
+		};
 		if (m_acb_thread && buffer != nullptr && IsGuestComputeQueue(queue)) {
 			job.gate = m_acb_gate.EnqueueCompute();
-			m_acb_jobs.push_back(std::move(job));
+			enqueue(m_acb_jobs);
 			m_acb_cv.notify_one();
 			return;
 		}
 		if (m_acb_thread && buffer == nullptr) {
 			job.gate = m_acb_gate.EnqueueNull();
 		}
-		m_jobs.push_back(std::move(job));
+		enqueue(m_jobs);
 		m_cv.notify_one();
 	}
 
@@ -8101,6 +8288,8 @@ private:
 		uint64_t        gate  = 0; // m_acb_gate's stamp, with the ACB thread: compute buffers and Kyty's own submissions
 		uint64_t        trace = 0; // SubmitTrace's id
 		uint64_t        va    = 0; // KYTY_NATIVE_GPU_VA_DEFER: deferred VA point when the guest submitted it
+		uint64_t        p0_parent = 0, p0_fragment = 0, p0_ready = 0, p0_invalid = 0;
+		uint64_t        p0_blocker = 0;
 		const uint32_t* flatten_stop = nullptr; // RewindStop::deep: the job ends there, down its chain
 		bool            keep_open    = false;   // KYTY_NATIVE_GPU_REWIND_STREAM: cut at a REWIND, its stream stays open
 		bool            continues    = false;   // the rest after such a cut: it carries on in the open stream
@@ -8148,6 +8337,9 @@ private:
 		uint64_t              made = 0; // m_emits when it was translated: later emits carry writes it may wait for
 		bool                  cp_own = false; // CP shadowing: translated with shadow preambles (Pm4TranslateResult::cp_shadow)
 		std::vector<uint32_t> cp_resume;      // and, a streamed chunk's first piece, its resume
+		uint64_t              p0_chunk = 0;
+		uint32_t              p0_pair = 0;
+		bool                  p0_first = false, p0_last = false;
 	};
 	struct Entry {
 		uint64_t              seq;
@@ -8155,6 +8347,8 @@ private:
 		uint32_t              slot; // tracker slot of the ring that runs this point
 		TrackerPoint          point;
 		std::shared_ptr<Done> done;
+		uint64_t              p0_chunk = 0, p0_seen = 0, p0_flip_chunk = 0;
+		uint32_t              p0_pair = 0;
 	};
 	struct RingWrite {
 		LabelWrite write;
@@ -8341,7 +8535,15 @@ private:
 				m_round.swap(m_jobs);
 			}
 			const double picked = NowSecShadow();
+			const uint64_t p0_poll = m_rewind_rest && m_rewind_rest->p0_parent != 0 ? CpTrace::Now() : 0;
 			if (m_rewind_rest && (__atomic_load_n(&m_rewind_rest->buffer[1], __ATOMIC_ACQUIRE) & 0x80000000u) != 0) {
+				const uint64_t p0_seen = p0_poll != 0 ? CpTrace::Now() : 0;
+				const uint64_t p0_gate = m_rewind_rest->p0_fragment;
+				if (p0_seen != 0) {
+					auto& rest = *m_rewind_rest;
+					CpTrace::Get()->Put(P0Event::RewindSeen, rest.p0_parent, p0_gate, rest.p0_invalid, p0_seen);
+					rest.p0_ready = p0_seen;
+				}
 				// The title set the REWIND valid: the rest of its buffer, then what waited behind it, then the new jobs.
 				std::deque<Job> round;
 				round.push_back(std::move(*m_rewind_rest));
@@ -8355,13 +8557,23 @@ private:
 					}
 				}
 				for (auto& behind: m_rewind_behind) {
+					if (p0_seen != 0) {
+						behind.p0_ready = p0_seen;
+						behind.p0_blocker = p0_gate;
+					}
 					round.push_back(std::move(behind));
 				}
 				m_rewind_behind.clear();
 				for (auto& next: m_round) {
+					if (p0_seen != 0 && next.p0_parent != 0 && !IsGuestComputeQueue(next.queue)) {
+						next.p0_ready = p0_seen;
+						next.p0_blocker = p0_gate;
+					}
 					round.push_back(std::move(next));
 				}
 				m_round.swap(round);
+			} else if (p0_poll != 0) {
+				m_rewind_rest->p0_invalid = p0_poll;
 			}
 			bool round_work = false;
 			while (!m_round.empty()) {
@@ -8375,8 +8587,15 @@ private:
 				}
 				if (job.buffer != nullptr && job.queue == 0) {
 					RewindStop stop;
+					const uint64_t p0_scan = job.p0_parent != 0 ? CpTrace::Now() : 0;
 					if (FindRewindStop(std::span<const uint32_t>(job.buffer, job.size_dw), &stop)) {
+						const uint64_t p0_stop = p0_scan != 0 ? CpTrace::Now() : 0;
 						Job rest = job;
+						if (p0_scan != 0) {
+							rest.p0_fragment = CpTrace::Get()->NextId();
+							rest.p0_ready = 0; // The original enqueue is never a continuation's ready stamp.
+							rest.p0_blocker = 0;
+						}
 						if (stop.deep != nullptr) {
 							// Down the chain: this job runs up to there, the rest (from the REWIND) is the next job.
 							rest.buffer       = stop.deep;
@@ -8390,6 +8609,11 @@ private:
 						} else if (stop.next != nullptr) {
 							if (stop.call && stop.at + 4u < job.size_dw) {
 								Job back = job; // the caller's dwords after the call, once the target is done
+								if (p0_scan != 0) {
+									back.p0_fragment = CpTrace::Get()->NextId();
+									back.p0_ready = 0;
+									back.p0_blocker = 0;
+								}
 								back.buffer  = job.buffer + stop.at + 4u;
 								back.size_dw = job.size_dw - stop.at - 4u;
 								m_round.push_front(std::move(back));
@@ -8408,6 +8632,11 @@ private:
 							}
 							rest.continues = RewindStreamOn();
 							job.keep_open  = RewindStreamOn();
+							if (p0_scan != 0) {
+								rest.p0_invalid = p0_scan;
+								CpTrace::Get()->Put(P0Event::RewindStop, rest.p0_parent, rest.p0_fragment,
+								                    p0_stop, job.p0_fragment, p0_scan);
+							}
 							m_rewind_rest  = std::move(rest);
 							g_rewind_stop_t0 = NowSecShadow();
 						}
@@ -8514,6 +8743,10 @@ private:
 		auto& queue    = m_pending[job.queue];
 		Pm4TranslateResult r;
 		m_translating = job.queue;
+		if (job.p0_parent != 0) {
+			CpTrace::Get()->Put(P0Event::Fragment, job.p0_parent, job.p0_fragment, job.p0_ready,
+			                    CpTrace::Now(), job.queue, job.p0_blocker);
+		}
 		if (m_acb_rings && compute && !m_acb_thread) {
 			Shadow::Instance().UseAcbTracker(SlotOf(job.queue), job.queue);
 		} else if (job.queue == kGuestAgrQueue) {
@@ -8536,34 +8769,65 @@ private:
 		}
 		const bool translatable = job.buffer != nullptr && m_native;
 		bool       submitted    = false;
+		P0Chunk p0;
 		if (translatable) {
 			const bool retry = std::exchange(t_audit_retry, chunk_submitted);
-			submitted        = Shadow::Instance().Submit(std::span<const uint32_t>(job.buffer, job.size_dw), compute, &r, nullptr,
-			                                             job.queue == kGuestAgrQueue);
+			submitted        = TranslateP0(job, std::span<const uint32_t>(job.buffer, job.size_dw),
+			                               compute, r, nullptr, job.queue == kGuestAgrQueue, p0);
 			t_audit_retry    = retry;
 		}
 		if (!submitted || r.segments.empty()) {
 			if (translatable && AuditOn()) {
 				g_audit_to_kyty[compute ? 1 : job.queue == kGuestAgrQueue ? 2 : 0][submitted ? 1 : 0].fetch_add(1, std::memory_order_relaxed);
 			}
+			if (job.p0_parent != 0) {
+				CpTrace::Get()->Put(P0Event::Unobserved, job.p0_parent, CpTrace::Now(), 5, job.queue);
+			}
 			done->whole = true;
 			queue.push_back(Piece {{}, {}, std::move(done)});
 			return;
 		}
 		done->tail = std::move(r.cpu_tail);
-		PushPieces(r, done, queue);
+		PushPieces(r, done, queue, p0);
+	}
+
+	bool TranslateP0(const Job& job, std::span<const uint32_t> buffer, bool compute, Pm4TranslateResult& r,
+	                 const std::vector<SourcePiece>* source, bool agr, P0Chunk& p0) {
+		auto& shadow = Shadow::Instance();
+		if (job.p0_parent == 0) {
+			return shadow.Submit(buffer, compute, &r, source, agr);
+		}
+		auto* recorder = CpTrace::Get();
+		p0.id = recorder->NextId();
+		const bool ok = shadow.Submit(buffer, compute, &r, source, agr, nullptr, &p0);
+		const bool native = ok && !r.segments.empty();
+		recorder->Put(P0Event::Translate, p0.id, job.p0_parent, job.p0_fragment, p0.begin, p0.end,
+		              job.queue, native ? 1 + p0.pair : 0);
+		if (!native) {
+			shadow.P0Release(p0.pair);
+			p0 = {};
+		}
+		return ok;
 	}
 
 	// A translated buffer as pieces, one per segment; `done` (when given) on the last. Takes r's IB.
-	void PushPieces(Pm4TranslateResult& r, const std::shared_ptr<Done>& done, std::deque<Piece>& queue) {
-		PushPieces(r, done, queue, m_emits.load(std::memory_order_relaxed));
+	void PushPieces(Pm4TranslateResult& r, const std::shared_ptr<Done>& done, std::deque<Piece>& queue,
+	                const P0Chunk& p0 = {}) {
+		PushPieces(r, done, queue, m_emits.load(std::memory_order_relaxed), p0);
 	}
 	// `made`: m_emits when the translation began or ended, for Ready.
-	void PushPieces(Pm4TranslateResult& r, const std::shared_ptr<Done>& done, std::deque<Piece>& queue, uint64_t made) {
+	void PushPieces(Pm4TranslateResult& r, const std::shared_ptr<Done>& done, std::deque<Piece>& queue, uint64_t made,
+	                const P0Chunk& p0 = {}) {
 		for (size_t k = 0; k < r.segments.size(); k++) {
 			Piece p;
 			p.made   = made;
 			p.cp_own = r.cp_shadow;
+			if (p0.id != 0) {
+				p.p0_chunk = p0.id;
+				p.p0_first = k == 0;
+				p.p0_last = k + 1 == r.segments.size();
+				p.p0_pair = p0.pair;
+			}
 			if (k == 0) {
 				p.cp_resume = std::move(r.cp_shadow_resume);
 			}
@@ -8742,6 +9006,12 @@ private:
 	bool TranslateChunks(Job& job, std::shared_ptr<Done>& done, std::deque<Piece>& queue, bool* submitted) {
 		// The AGR queue's buffers are cut the same way, each chunk a piece of its own with its preamble (its translator
 		// restores where a buffer starts): the stream is queue 0's.
+		const uint64_t p0_prep = job.p0_parent != 0 ? CpTrace::Now() : 0;
+		const auto p0_prepared = [&] {
+			if (p0_prep != 0) {
+				CpTrace::Get()->Put(P0Event::Preparation, job.p0_fragment, p0_prep, CpTrace::Now());
+			}
+		};
 		const bool agr = job.queue == kGuestAgrQueue;
 		std::vector<uint32_t>     flat;
 		std::vector<SourcePiece> source;
@@ -8754,6 +9024,7 @@ private:
 			// Not inlined (a REWIND the title has not validated yet, ...): the buffer goes the usual way,
 			// which inlines it again itself. Taken as one piece here, a later inlining in Submit would no
 			// longer match its source and the direct runs would run other memory (GT7 hung at once).
+			p0_prepared();
 			return false;
 		} else {
 			source = {SourcePiece {0, job.size_dw, reinterpret_cast<uint64_t>(job.buffer)}};
@@ -8786,6 +9057,7 @@ private:
 			}
 		}
 		chunks.emplace_back(begin, static_cast<uint32_t>(whole.size()));
+		p0_prepared();
 		static const bool compare = EnvOn("KYTY_NATIVE_GPU_CHUNK_COMPARE");
 		static bool       compared = false;
 		auto              dump     = [](const std::string& name, std::span<const uint32_t> data) {
@@ -8817,11 +9089,12 @@ private:
 			// Small enough to go whole: translated from what was inlined here, not inlined again.
 			Pm4TranslateResult r;
 			*submitted = true;
-			if (!Shadow::Instance().Submit(whole, false, &r, &source, agr) || r.segments.empty()) {
+			P0Chunk p0;
+			if (!TranslateP0(job, whole, false, r, &source, agr, p0) || r.segments.empty()) {
 				return false;
 			}
 			done->tail = std::move(r.cpu_tail);
-			PushPieces(r, done, queue);
+			PushPieces(r, done, queue, p0);
 			return true;
 		}
 		// KYTY_NATIVE_GPU_CHUNK_STREAM=0: each chunk a CS of its own with a full preamble, instead of one
@@ -8862,7 +9135,8 @@ private:
 				Shadow::Instance().SetNoPreamble(continues);
 			}
 			*submitted    = true;
-			const bool ok = Shadow::Instance().Submit(whole.subspan(cb, ce - cb), false, &r, &part, agr);
+			P0Chunk p0;
+			const bool ok = TranslateP0(job, whole.subspan(cb, ce - cb), false, r, &part, agr, p0);
 			if (!agr) {
 				Shadow::Instance().SetPreambleFromStart(false);
 				Shadow::Instance().SetNoPreamble(false);
@@ -8891,7 +9165,7 @@ private:
 				dump("chunkcmp_" + std::to_string(c) + ".bin", r.ib);
 			}
 			done->tail.insert(done->tail.end(), r.cpu_tail.begin(), r.cpu_tail.end());
-			PushPieces(r, c + 1 == chunks.size() ? done : nullptr, queue);
+			PushPieces(r, c + 1 == chunks.size() ? done : nullptr, queue, p0);
 			if (c + 1 < chunks.size()) {
 				TranslateComputeAhead(job.queue);
 				PumpAndFlush(); // this chunk runs while the next is translated
@@ -9263,6 +9537,13 @@ private:
 			}
 			const bool last = &point == &p.seg.points.back();
 			entries.push_back(Entry {m_seq, queue, slot, std::move(point), last ? p.done : nullptr});
+			if (entries.back().point.kind == TrackerPoint::Kind::Flip) {
+				entries.back().p0_flip_chunk = p.p0_chunk;
+			}
+			if (last && p.p0_last) {
+				entries.back().p0_chunk = p.p0_chunk;
+				entries.back().p0_pair = p.p0_pair;
+			}
 		}
 		if (p.ib.empty()) {
 			// No GPU work: done once everything ahead of it on its own ring is.
@@ -9322,7 +9603,8 @@ private:
 				Shadow::Instance().DisableNow("packet check");
 			} else {
 				Shadow::Instance().AppendBatch(p.ib, slot, CpShadowPiece {p.cp_own, p.seg.cp_shadow_head, p.cp_resume},
-				                               AuditPiece {queue, m_slot_seq[slot], audit ? static_cast<uint32_t>(m_audit_recs.size()) : 0u});
+				                               AuditPiece {queue, m_slot_seq[slot], audit ? static_cast<uint32_t>(m_audit_recs.size()) : 0u},
+				                               p.p0_chunk, (p.p0_first ? 1u : 0u) | (p.p0_last ? 2u : 0u) | (p.seg.held ? 4u : 0u));
 				m_appended = true;
 				if (audit && !m_audit_recs.empty()) {
 					Audit().Waits(m_audit_recs); // after the append: a batch it flushed is not their job
@@ -9380,6 +9662,9 @@ private:
 					if (cls == NativeCompletion::Cancelled) {
 						it = m_entries.erase(it);
 					} else if ((blocked & bit) == 0 && cls == NativeCompletion::Ready) {
+						if (it->p0_chunk != 0 || it->p0_flip_chunk != 0) {
+							it->p0_seen = CpTrace::Now();
+						}
 						ready.push_back(std::move(*it));
 						it = m_entries.erase(it);
 					} else {
@@ -9404,6 +9689,9 @@ private:
 			if (!ready.empty()) {
 				stuck_since = 0.0;
 				for (auto& e: ready) {
+					if (e.p0_chunk != 0) {
+						Shadow::Instance().P0Complete(e.p0_chunk, e.p0_pair, e.p0_seen, e.slot, e.seq);
+					}
 					Run(e);
 				}
 				{
@@ -9510,6 +9798,9 @@ private:
 				NativeUpscaler::GpuComplete(p.addr, m_native && !Shadow::Instance().EffectsCancelled() && Shadow::Instance().Reached(e.seq, e.slot));
 				break;
 			case TrackerPoint::Kind::Flip:
+				if (e.p0_flip_chunk != 0) {
+					CpTrace::Get()->Put(P0Event::EopFlip, e.p0_flip_chunk, e.p0_seen, CpTrace::Now(), e.slot, e.seq);
+				}
 				if (p.data.size() == 5) {
 					NativeUpscaler::FgNoteFlip(static_cast<int>(p.data[1])); // (frame generation: this flip's boundary)
 					NativePassCapture::NoteFlip(5);
@@ -9994,6 +10285,9 @@ void ShadowNoteDcbSubmit() {
 // the trace, need FLIP_STATS too): no lock but its own, no per-flip syscalls besides the buffered write. With native
 // frame generation on, these are the title's flips (before generated frames).
 static void FrameTimesRecord() {
+	if (auto* recorder = CpTrace::Get()) {
+		recorder->Put(P0Event::Flip, CpTrace::Now());
+	}
 	static const char* const path = [] {
 		const char* v = std::getenv("KYTY_FRAME_TIMES");
 		return (v == nullptr || v[0] == '\0' || std::strcmp(v, "0") == 0) ? nullptr : (std::strcmp(v, "1") == 0 ? "frametimes.csv" : v);
