@@ -57,6 +57,11 @@ export DISABLE_MAKO=1 DISABLE_MAKO_SPATIAL_SCALING=1
 export DISABLE_LSFGVK=1 DISABLE_LSFGVK_EXPERIMENTAL=1
 
 upstream="$bundle_root/emulator/kyty_emulator_native"
+# Since 0.1.1 every game runs the consolidated backend, upscaler routes included: one core with the Helix hand-off,
+# KYL4, native ray tracing and the same fixes for every game. KYTYPS5_LEGACY_UPSCALER_BACKEND=1 restores the 0.1.0
+# routing (the compatibility upscaler backend for ASTRO BOT, Demon's Souls, Ghost of Yotei and Marvel's Wolverine).
+legacy_upscaler="${KYTYPS5_LEGACY_UPSCALER_BACKEND:-0}"
+if [[ "$legacy_upscaler" != 1 ]]; then upscaler_binary="$upstream"; fi
 upstream_data="$beta_data/runtime"
 upstream_guard="$bundle_root/emulator/kyty_emulator_guard"
 safe="$bundle_root/emulator/kyty_emulator_fast"
@@ -176,8 +181,12 @@ fi
 # upscaler interface offline when the launcher adds it (or here, once; cached by path and size/mtime). The profile
 # build takes every game-specific address from that profile and replaces nothing before its runtime self-check has
 # matched the live bindings. Games without a supported route keep the production build and their own upscaler.
-auto_binary="$bundle_root/emulator/kyty_emulator_auto_upscaler"
-taa_binary="$bundle_root/emulator/kyty_emulator_launcher_taa_fg"
+if [[ "$legacy_upscaler" == 1 ]]; then
+    auto_binary="$bundle_root/emulator/kyty_emulator_auto_upscaler"
+    taa_binary="$bundle_root/emulator/kyty_emulator_launcher_taa_fg"
+else
+    auto_binary="$upstream" taa_binary="$upstream"
+fi
 scanner="${KYTYPS5_UPSCALER_SCANNER:-$bundle_root/tools/upscaler-scan/kyty-upscaler-scan}"
 up_profile= up_state= up_fg_state= up_adapter=
 # Manual Astro integration: exact installed archive and stamp; no scanner/discovery on this route.
@@ -197,6 +206,7 @@ if [[ "$up_build" == 1 && "$mode" == upstream && "$content_title" == PPSA21567 ]
     if [[ -n "$bound" ]]; then astro_root="$bound"; fi
 fi
 astro_binary="$bundle_root/emulator/kyty_emulator_astro"
+if [[ "$legacy_upscaler" != 1 ]]; then astro_binary="$upstream"; fi
 astro_manual=0
 if [[ "$up_build" == "1" && "$mode" == upstream && -f "$astro_root/astro-manual.json" ]]; then
     astro_game_arg= prev=
@@ -621,6 +631,14 @@ esac
 # Kernel-aware PRT optimization is capability-gated inside the new Neon core.
 case "${selected##*/}" in
     kyty_emulator_native|kyty_emulator_gta_vi|kyty_emulator_archive_compat)
+        # Helix hand-off (0.1.1): the rest of the frame waits for the helper's job in the kernel instead of on the CPU,
+        # and the helper's job starts on the GPU as soon as the game's work before it ends. Both fall back to the old
+        # hand-off by themselves (older helper, compute-ring boundary, a fence already signalled). KYTYPS5_HLX_EARLY=0: off.
+        if [[ "${KYTYPS5_HLX_EARLY:-1}" != 0 ]]; then
+            export KYTY_HLX_EARLY_RELEASE=1 KYTY_HLX_EARLY_START=1
+        else
+            unset KYTY_HLX_EARLY_RELEASE KYTY_HLX_EARLY_START
+        fi
         export KYTY_NATIVE_GPU_GARLIC=0 KYTY_NATIVE_GPU_KERNEL_PRT_REMAINDER=0 KYTY_NATIVE_HDR_COMPOSITE=0 KYTY_NATIVE_GPU_VA_DEFER=0
         case "$unmap_requested" in 0|1) export KYTY_AMM_UNBIND_BATCH="$unmap_requested";; *) export KYTY_AMM_UNBIND_BATCH=1;; esac
         if [[ "$ab_trace" == 1 ]]; then

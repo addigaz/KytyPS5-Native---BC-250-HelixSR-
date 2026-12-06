@@ -77,17 +77,20 @@ with tempfile.TemporaryDirectory(prefix='kyty-beta-package-') as temp:
     route(dict(steam, KYTYPS5_LABWC_CONFIG='rc.xml', KYTYPS5_HDR_MODE='0'), 'Labwc saved HDR Off', 'kyty_emulator_native', absent=hdr_arg)
     route(steam, 'Gamescope non-game command', 'kyty_emulator_native', absent=hdr_arg, args=['--help'])
     route({'KYTY_NATIVE_GPU_PM4_MODE':'fast'}, 'Legacy Fast', 'kyty_emulator_fast')
-    for adapter,binary in [('fsr3_description_v1','kyty_emulator_auto_upscaler'),('taa_paths_v1','kyty_emulator_launcher_taa_fg')]:
+    for adapter,legacy in [('fsr3_description_v1','kyty_emulator_auto_upscaler'),('taa_paths_v1','kyty_emulator_launcher_taa_fg')]:
         profile.write_text(json.dumps({'capabilities':{'upscaler':{'state':'available'},'frame_generation':{'state':'available'}},'runtime':{'adapter':adapter}}))
         extra={'KYTY_NATIVE_UPSCALER_BUILD':'1','KYTY_UPSCALER':'game','KYTY_FRAMEGEN':'fsr3'}
-        route(extra, adapter, binary, ['KYTY_FRAMEGEN=fsr3'])
-    route(dict(extra,KYTY_BC250_TITLE_ID='PPSA01341',KYTY_DEMONS_SCREAM_ASSERT_RECOVERY='1'), 'Recovery after TAA selection', 'kyty_emulator_launcher_taa_fg', ['KYTY_DEMONS_SCREAM_ASSERT_RECOVERY=1'])
-    route(dict(extra,KYTY_BC250_TITLE_ID='PPSA01341',KYTY_DEMONS_SCREAM_ASSERT_RECOVERY='0'), 'Recovery Off', 'kyty_emulator_launcher_taa_fg', absent=['KYTY_DEMONS_SCREAM_ASSERT_RECOVERY=1'])
+        route(extra, adapter, 'kyty_emulator_native', ['KYTY_FRAMEGEN=fsr3', 'KYTY_HLX_EARLY_RELEASE=1', 'KYTY_HLX_EARLY_START=1'])
+        route(dict(extra, KYTYPS5_LEGACY_UPSCALER_BACKEND='1'), adapter + ' (0.1.0 routing)', legacy, ['KYTY_FRAMEGEN=fsr3'],
+              ['KYTY_HLX_EARLY_RELEASE=1'])
+        route(dict(extra, KYTYPS5_HLX_EARLY='0'), adapter + ' (Helix hand-off off)', 'kyty_emulator_native', absent=['KYTY_HLX_EARLY_START=1'])
+    route(dict(extra,KYTY_BC250_TITLE_ID='PPSA01341',KYTY_DEMONS_SCREAM_ASSERT_RECOVERY='1'), 'Recovery after TAA selection', 'kyty_emulator_native', ['KYTY_DEMONS_SCREAM_ASSERT_RECOVERY=1'])
+    route(dict(extra,KYTY_BC250_TITLE_ID='PPSA01341',KYTY_DEMONS_SCREAM_ASSERT_RECOVERY='0'), 'Recovery Off', 'kyty_emulator_native', absent=['KYTY_DEMONS_SCREAM_ASSERT_RECOVERY=1'])
     tested = next(p for p in (bundle/'upscalers/title-profiles').glob('PPSA03671-*.json') if not p.name.endswith('.calibration.json'))
     profile.write_bytes(tested.read_bytes())
     for width, height in [('2560', '1440'), ('3200', '1800')]:
         route(dict(extra, KYTY_BC250_TITLE_ID='PPSA03671', KYTY_UPSCALE_OUTPUT=height),
-              f'Wolverine {height}p display', 'kyty_emulator_auto_upscaler',
+              f'Wolverine {height}p display', 'kyty_emulator_native',
               [f'Argument: --screen-width\nArgument: {width}', f'Argument: --screen-height\nArgument: {height}'],
               ['KYTY_UPSCALE_OUTPUT=', 'Argument: 3840', 'Argument: 2160'],
               args=['--game', str(temp/'eboot.bin'), '--screen-width', '3840', '--screen-height', '2160'])
@@ -126,7 +129,7 @@ with tempfile.TemporaryDirectory(prefix='kyty-beta-package-') as temp:
     original = Path('/home/david/astro-helix-framegen-20261110/manual/astro-manual.json')
     g = json.loads(original.read_text())['game']['location']
     archive = g['archive'] + '!/' + g['member'].rsplit('/',1)[0]
-    route({'KYTY_NATIVE_UPSCALER_BUILD':'1','KYTY_UPSCALER':'game','KYTY_FRAMEGEN':'fsr3'}, 'Astro exact-SHA relocation', 'kyty_emulator_astro', ['KYTY_ASTRO_DECOUPLE=1'], args=['--game',archive])
+    route({'KYTY_NATIVE_UPSCALER_BUILD':'1','KYTY_UPSCALER':'game','KYTY_FRAMEGEN':'fsr3'}, 'Astro exact-SHA relocation', 'kyty_emulator_native', ['KYTY_ASTRO_DECOUPLE=1'], args=['--game',archive])
     # Repeated package mounts must refresh only beta-owned asset/helper links.
     assetlink = temp/'data/runtime/assets'
     assetlink.unlink(); assetlink.symlink_to('/tmp/kyty-previous-mount/assets')
@@ -189,8 +192,8 @@ with tempfile.TemporaryDirectory(prefix='kyty-beta-scan-') as temp:
     check(r.returncode == 0 and 'KYTY_UPSCALER=game' in r.stdout and "using the game's own upscaler" in r.stderr, 'Unavailable render preset falls back instead of refusing the launch')
     # Real games on this development PC, when present (read-only; never executed).
     for label, path, want in [
-            ('Ghost of Yotei (FidelityFX FSR 3 route)', '/home/david/Downloads/Ghost of Yōtei Complete Edition/Ghost of Yōtei Complete Edition.zar', ('available', 'kyty_emulator_auto_upscaler')),
-            ("Demon's Souls (TAA route)", '/home/david/Downloads/Demons Souls (v01.007) (Deluxe Edition) – BP 4.xx – PPSA01341 – FPKG/Demons Souls (v01.007) (Deluxe Edition) – BP 4.xx – PPSA01341 – FPKG.zar', ('available', 'kyty_emulator_launcher_taa_fg'))]:
+            ('Ghost of Yotei (FidelityFX FSR 3 route)', '/home/david/Downloads/Ghost of Yōtei Complete Edition/Ghost of Yōtei Complete Edition.zar', ('available', 'kyty_emulator_native')),
+            ("Demon's Souls (TAA route)", '/home/david/Downloads/Demons Souls (v01.007) (Deluxe Edition) – BP 4.xx – PPSA01341 – FPKG/Demons Souls (v01.007) (Deluxe Edition) – BP 4.xx – PPSA01341 – FPKG.zar', ('available', 'kyty_emulator_native'))]:
         if not Path(path).is_file():
             print('SKIP real scan (game not on this PC): ' + label, flush=True); continue
         r = subprocess.run([str(bundle/'selector-relocated.sh'), '--game', path], env=dict(senv, KYTY_UPSCALER='hlx_fsr4'), capture_output=True, text=True)
