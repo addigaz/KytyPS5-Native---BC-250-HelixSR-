@@ -245,7 +245,8 @@ if [[ "$up_build" == "1" && "$mode" == upstream && -f "$astro_root/astro-manual.
         export KYTY_FRAMEGEN_MV_CHECK=0 KYTY_LOD_STATS_MODE=banks
     fi
 fi
-if [[ "$astro_manual" == "0" && "$mode" == "upstream" && -x "$auto_binary" && -f "$scanner" &&
+if [[ "$astro_manual" == "0" && "$mode" == "upstream" && -f "$scanner" &&
+      ( -x "$auto_binary" || ( "$content_title" == PPSA38500 && -x "$bundle_root/emulator/kyty_emulator_gta_vi" ) ) &&
       ( "$up_build" == 1 || "$content_title" == PPSA38500 ) ]]; then
     game_arg= prev=
     for a in "$@"; do
