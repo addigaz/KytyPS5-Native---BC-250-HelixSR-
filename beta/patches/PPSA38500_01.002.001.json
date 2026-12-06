@@ -1,5 +1,5 @@
 {
-  "name": "Grand Theft Auto VI 01.002.001: 36 cheats and patches (all off)",
+  "name": "Grand Theft Auto VI 01.002.001: 48 cheats and patches (all off)",
   "id": "PPSA38500",
   "version": "01.002.001",
   "process": "eboot.bin",
@@ -7,7 +7,8 @@
     "GeeOhGee, TeeKay87",
     "TeeKay87",
     "k4k0gh0st, TeeKay87, ZiZc3, Criminal, HSgod, idarius, TaPiOn-",
-    "deFIATer/czupryneq"
+    "deFIATer/czupryneq",
+    "ZiZc3, Criminal, HSgod, OverkillLabs3, Eizovoid (VI-Patch 1.9.4)"
   ],
   "notes": "Bundled with KytyPS5 Native BC-250. Every entry starts off; turn entries on in the launcher's Cheats tab or with PS / F10 in game, then restart the game. Entries with a \"conflicts\" list write the same bytes: enable only one of them. Entries marked with an author come from the community collections listed in \"sources\".",
   "verified_executable_sha256": "f32c890c6adfd788ef3ec01035498dc3a3f4c6d4a93098e321091de68c078772",
@@ -39,6 +40,13 @@
       "mods_kept": 8,
       "sha256": "77921fefc3a28ccdc87874bc1ab3a2eda316b6002d359f9bf8fe42ff7e31ee74",
       "source": "https://github.com/TeeKay87/HEN-Cheats-Collection/tree/master/cheats"
+    },
+    {
+      "file": "vi-patch-1.9.4/01.002.001/PPSA38500.xml",
+      "author": "ZiZc3, Criminal, HSgod, OverkillLabs3, Eizovoid",
+      "mods_kept": 12,
+      "sha256": "9a0b794669b21acd6c6768e5295d60676fca9b820131243dcb4f2f9a9d35a8fe",
+      "source": "https://github.com/ZiZc3/VI-Patch/releases/tag/v1.9.4"
     }
   ],
   "mods": [
@@ -425,7 +433,8 @@
         }
       ],
       "conflicts": [
-        "40 FPS (TeeKay87)"
+        "40 FPS (TeeKay87)",
+        "Unlock FPS (ZiZc3, Criminal, HSgod)"
       ]
     },
     {
@@ -469,7 +478,8 @@
         }
       ],
       "conflicts": [
-        "60 FPS (TeeKay87)"
+        "60 FPS (TeeKay87)",
+        "Unlock FPS (ZiZc3, Criminal, HSgod)"
       ]
     },
     {
@@ -529,6 +539,9 @@
           "on": "94ADE917",
           "off": "2C5E924B"
         }
+      ],
+      "conflicts": [
+        "No Bloom (ZiZc3)"
       ]
     },
     {
@@ -782,6 +795,257 @@
         "Time: Noon (12:00) (deFIATer)",
         "Time: Sunset (19:00) (deFIATer)",
         "Time: Midnight (00:00) (deFIATer)"
+      ]
+    },
+    {
+      "name": "Unlock FPS (ZiZc3, Criminal, HSgod)",
+      "enabled": false,
+      "memory": [
+        {
+          "offset": "41EC831",
+          "on": "9090909090909090",
+          "off": "C5FA110567EC9B06"
+        },
+        {
+          "offset": "3F73EF3",
+          "on": "9090909090909090",
+          "off": "C5FA1105A575C306"
+        },
+        {
+          "offset": "ABAB4A0",
+          "on": "3EC3AE39",
+          "off": "8988083D"
+        },
+        {
+          "offset": "3F73E51",
+          "on": "B83C00000090",
+          "off": "8B831C0E0000"
+        },
+        {
+          "offset": "40D2BE1",
+          "on": "B83C0000006690",
+          "off": "418B8604020000"
+        }
+      ],
+      "conflicts": [
+        "60 FPS (TeeKay87)",
+        "40 FPS (TeeKay87)"
+      ]
+    },
+    {
+      "name": "No Motion Blur (ZiZc3)",
+      "enabled": false,
+      "memory": [
+        {
+          "offset": "38EC0EF",
+          "on": "C5F857C090",
+          "off": "E8FC180000"
+        },
+        {
+          "offset": "38EC232",
+          "on": "C5F857C090",
+          "off": "E8B9170000"
+        }
+      ]
+    },
+    {
+      "name": "No Bloom (ZiZc3)",
+      "enabled": false,
+      "memory": [
+        {
+          "offset": "8F6BF00",
+          "on": "533D2C5E924B7405E8C33AA1FA0FB7157CB28204488B356DB282044885F6743831C94839D173314889CB48C1E304813C1E0F58A145740548FFC1EBE6488B7C1E084885FF7412C5FA10051A0CF600BEFFFFFFFFE8783AA1FA5BC3",
+          "off": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+          "offset": "A727E9",
+          "on": "C5FA100577A34509E9F607000090909090909090909090",
+          "off": "C4C17A1086F4010000C5F057C9C5F82EC10F87EC070000"
+        },
+        {
+          "offset": "A732BA",
+          "on": "E8418C4F08",
+          "off": "E811C7F002"
+        }
+      ],
+      "conflicts": [
+        "No lens flare (TeeKay87)"
+      ]
+    },
+    {
+      "name": "No Camera Shake (ZiZc3)",
+      "enabled": false,
+      "memory": [
+        {
+          "offset": "EC6C40",
+          "on": "C3909090",
+          "off": "C5F057C9"
+        },
+        {
+          "offset": "467BFA1",
+          "on": "E9F105000090",
+          "off": "C4C172594E30"
+        },
+        {
+          "offset": "467C614",
+          "on": "E90F060000",
+          "off": "C5FA594730"
+        }
+      ]
+    },
+    {
+      "name": "No Dark Edges (OverkillLabs3)",
+      "enabled": false,
+      "memory": [
+        {
+          "offset": "64B7466",
+          "on": "C5F81005E2767C03",
+          "off": "C5F81005FE2B2E07"
+        },
+        {
+          "offset": "64B7481",
+          "on": "C5FA100557F77D03",
+          "off": "C5FA1005FF2B2E07"
+        },
+        {
+          "offset": "64B748F",
+          "on": "C5F8C60548F77D034C",
+          "off": "C5F8C605F42B2E074C"
+        },
+        {
+          "offset": "64B754B",
+          "on": "C5FA10058DF67D03",
+          "off": "C5FA10058D2B2E07"
+        },
+        {
+          "offset": "64B7559",
+          "on": "C5F8C6057EF67D034C",
+          "off": "C5F8C605822B2E074C"
+        }
+      ]
+    },
+    {
+      "name": "Skip intro logos (ZiZc3)",
+      "enabled": false,
+      "memory": [
+        {
+          "offset": "4477F43",
+          "on": "C7470801000000EB0F",
+          "off": "CCCCCCCCCCCCCCCCCC"
+        },
+        {
+          "offset": "4477F50",
+          "on": "817F04A45F0E057502EBE8E940E8FFFF",
+          "off": "E94BE8FFFFCCCCCCCCCCCCCCCCCCCCCC"
+        }
+      ]
+    },
+    {
+      "name": "Close game fix (Eizovoid)",
+      "enabled": false,
+      "memory": [
+        {
+          "offset": "65743B2",
+          "on": "01",
+          "off": "20"
+        }
+      ]
+    },
+    {
+      "name": "Uncensored (ZiZc3)",
+      "enabled": false,
+      "memory": [
+        {
+          "offset": "847B8A4",
+          "on": "400FB6CF80CD1090",
+          "off": "89F981C900100000"
+        }
+      ]
+    },
+    {
+      "name": "Gore dead bodies (ZiZc3)",
+      "enabled": false,
+      "memory": [
+        {
+          "offset": "603702E",
+          "on": "FFFFFF7F",
+          "off": "10270000"
+        }
+      ]
+    },
+    {
+      "name": "Dismemberment 25% (ZiZc3)",
+      "enabled": false,
+      "memory": [
+        {
+          "offset": "8F6AB60",
+          "on": "488D64248050488B85B0FEFFFF4885C0741383787800740DB80000803EC5F96EC8C5FA5FC158488DA42480000000C5F057C9C5F82EC1E93F8B18FC",
+          "off": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+          "offset": "50F3BB8",
+          "on": "0F1F4000",
+          "off": "48214D80"
+        },
+        {
+          "offset": "50F36D2",
+          "on": "E98974E703909090",
+          "off": "C5F057C9C5F82EC1"
+        }
+      ],
+      "conflicts": [
+        "Dismemberment 50% (ZiZc3)",
+        "Dismemberment 100% (ZiZc3)"
+      ]
+    },
+    {
+      "name": "Dismemberment 50% (ZiZc3)",
+      "enabled": false,
+      "memory": [
+        {
+          "offset": "8F6AB60",
+          "on": "488D64248050488B85B0FEFFFF4885C0741383787800740DB80000003FC5F96EC8C5FA5FC158488DA42480000000C5F057C9C5F82EC1E93F8B18FC",
+          "off": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+          "offset": "50F3BB8",
+          "on": "0F1F4000",
+          "off": "48214D80"
+        },
+        {
+          "offset": "50F36D2",
+          "on": "E98974E703909090",
+          "off": "C5F057C9C5F82EC1"
+        }
+      ],
+      "conflicts": [
+        "Dismemberment 25% (ZiZc3)",
+        "Dismemberment 100% (ZiZc3)"
+      ]
+    },
+    {
+      "name": "Dismemberment 100% (ZiZc3)",
+      "enabled": false,
+      "memory": [
+        {
+          "offset": "8F6AB60",
+          "on": "488D64248050488B85B0FEFFFF4885C0741383787800740DB80000803FC5F96EC8C5FA5FC158488DA42480000000C5F057C9C5F82EC1E93F8B18FC",
+          "off": "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+          "offset": "50F3BB8",
+          "on": "0F1F4000",
+          "off": "48214D80"
+        },
+        {
+          "offset": "50F36D2",
+          "on": "E98974E703909090",
+          "off": "C5F057C9C5F82EC1"
+        }
+      ],
+      "conflicts": [
+        "Dismemberment 25% (ZiZc3)",
+        "Dismemberment 50% (ZiZc3)"
       ]
     }
   ]

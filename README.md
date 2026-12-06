@@ -1,15 +1,15 @@
-# KytyPS5 Native BC-250 0.1.0
+# KytyPS5 Native BC-250 0.1.1
 
-KytyPS5 Native BC-250 0.1.0 is a native PS5 emulator package for AMD BC-250 (GFX1013) with a controller-first launcher. It includes a game library, direct archive playback, per-game settings, native graphics options, and offline contributor credits. This release targets **CachyOS BC-250 on x86-64-v3**.
+KytyPS5 Native BC-250 0.1.1 is a portable, native PS5 emulator package for AMD BC-250 (GFX1013) with a controller-first launcher. It includes a game library, direct archive playback (extracted folders, standard `.zar`, and KYL4/LZ4 archives), per-game settings, per-game zswap shrinker control, native graphics options, executable-verified cheats, and offline contributor credits. This release targets **CachyOS BC-250 on x86-64-v3**.
 
 ## Start here
 
-1. Download the AppImage and `SHA256SUMS` from the 0.1.0 release when the binaries are available.
+1. Download the AppImage (or `.tar.gz` archive) and `SHA256SUMS` from the 0.1.1 release.
 2. In the download directory, make the AppImage executable and start it.
 
    ```bash
-   chmod +x KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage
-   ./KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage
+   chmod +x KytyPS5-Native-BC-250-0.1.1-x86_64.AppImage
+   ./KytyPS5-Native-BC-250-0.1.1-x86_64.AppImage
    ```
 
 3. In the launcher, choose **Add Game Folder**. Pick a directory containing `eboot.bin`, a supported archive, or the parent directory of your library. Then select a game and choose **Play**.
@@ -23,28 +23,39 @@ If you downloaded both containers and the companion files, run the full checksum
 
 ```bash
 sha256sum -c SHA256SUMS
-grep -F '  KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage' SHA256SUMS | sha256sum -c -
+grep -F '  KytyPS5-Native-BC-250-0.1.1-x86_64.AppImage' SHA256SUMS | sha256sum -c -
 ```
 
 If mounting the AppImage fails, use its extract-and-run mode. The TAR offers an extracted directory you can keep.
 
 ```bash
-./KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage --appimage-extract-and-run
+./KytyPS5-Native-BC-250-0.1.1-x86_64.AppImage --appimage-extract-and-run
 
-tar -xzf KytyPS5-Native-BC-250-0.1.0-x86_64.tar.gz
-./KytyPS5-Native-BC-250-0.1.0-x86_64/AppRun
+tar -xzf KytyPS5-Native-BC-250-0.1.1-x86_64.tar.gz
+./KytyPS5-Native-BC-250-0.1.1-x86_64/AppRun
 ```
 
 Use the same options shown below with `AppRun` in the extracted directory.
 
+## What's new in 0.1.1
+
+- **Faster Helix hand-off and wider consolidated backend coverage.** Early release and early start overlap GPU work with the optional Helix helper (`KYTYPS5_HLX_EARLY=0` disables both). ASTRO BOT and Ghost of Yōtei now run Helix and native FSR 3.1 frame generation on the consolidated backend (`KYTYPS5_LEGACY_UPSCALER_BACKEND=1` restores 0.1.0 routing).
+- **AMM memory reclamation, deferred VA batching, and automatic kernel fallbacks.** Unused 16 MiB automatic (AMM) GTT blocks are reclaimed under memory pressure, consecutive AMM map records coalesce under fail-closed deferred DRM timeline syncobj waits, and split 2 MiB entries automatically skip redundant remaps when the kernel advertises `amdgpu.bc250_prt_remainder_huge=Y` while safely retaining the emulator kept-part remap on older kernels.
+- **CPU layout & opt-in real-time priorities.** PS5 CPU thread layout (`KYTY_THREAD_LAYOUT=1`) is enabled by default on 16-CPU hosts with an automatic fallback guard on hosts without CPUs 0–15. Real-time guest thread priorities (`KYTY_THREAD_RT`) are opt-in (off by default) to avoid starving kernel workers and softirqs.
+- **Per-game zswap shrinker control.** Persistent per-game **Auto / Enabled / Disabled** setting in the launcher with an optional, narrowly scoped opt-in lease helper (`--install-zswap-helper` / `--uninstall-zswap-helper`) that restores the exact host policy on exit, crash, or helper restart.
+- **Audio, archive, and upstream fixes.** Title-made ACM spectral filter decoding with bounded LRU caches, multichannel-to-stereo ITU-R BS.775 fold-down, pure-Python LZ4 fallback for KYL4 archive scanning, per-title PlayGo toggle, and gamepad/save/POSIX/CPU-limit fixes.
+- **Expanded Developer settings and bundled cheats.** CPU scheduling, AMM VA batching, GTT demotion/packing, kept-part remap, and per-title PlayGo are directly configurable in Developer Settings alongside live kernel capability and zswap status reporting. Bundled executable-verified cheat files start off by default and preserve user choices across updates.
+
+See [Changelog](CHANGELOG.md) and [Release Notes](RELEASE-NOTES.md) for full details.
+
 ## Host requirements and validation
 
 - **Hardware** is an AMD BC-250 with an x86-64-v3 CPU. Available cores, compute units, VRAM and GTT vary by board and host configuration.
-- **Driver stack** is a BC-250-capable AMDGPU/KFD kernel, Mesa RADV, the Vulkan loader, and read/write access to the matching `/dev/dri/renderD*` and `/dev/kfd`. The host supplies GPU queues, memory mappings and synchronization.
-- **Userspace** for the complete candidate imports glibc **2.44**, GLIBCXX **3.4.35**, and CXXABI **1.3.13**. The consolidated fast and serial cores themselves import glibc **2.38**. Compatibility graphics and the MastaG reference route contribute to the higher package floor. The bundle includes .NET and Python.
+- **Driver stack** is a BC-250-capable AMDGPU/KFD kernel, Mesa RADV, the Vulkan loader, and read/write access to the matching `/dev/dri/renderD*` and `/dev/kfd`. The host supplies GPU queues, memory mappings and synchronization. Newer kernels advertising `amdgpu.bc250_prt_remainder_huge=Y` (patch 0040/0039) are detected automatically; older kernels remain supported via automatic kept-part remap fallback.
+- **Userspace** for the complete package imports glibc **2.44**, GLIBCXX **3.4.35**, and CXXABI **1.3.13**. The consolidated fast and serial cores (and zswap helper/lease tools) themselves import at most glibc **2.38**. Compatibility graphics and reference routes contribute to the higher package floor. The bundle includes .NET and Python.
 - **Desktop and input** use the host display, audio and input services. Use X11 or an Xwayland-enabled session for the launcher. DualSense discovery depends on the system exposing the controller to SDL.
 
-Validation used CachyOS BC-250 kernel `7.3.7-2.469-cachyos-bc250`, glibc 2.44 and Mesa RADV for GFX1013. The tested board reported 40 active compute units, 512 MiB VRAM and 14 GiB GTT. Those are observations from that board. The validation report covers launcher startup, isolated user state, Labwc/Xwayland, headless Gamescope, controller input, archive fixtures and supervised launch handoff. Live gameplay, HDR, VRR and optional graphics performance remain unverified for the candidate. [Validation report](VALIDATION.md)
+Validation used CachyOS BC-250 kernel `7.3.7-2.481-cachyos-bc250` (`bc250-fixes 1-5`), glibc 2.44 and Mesa RADV for GFX1013 on a 16 GB board (14 GiB GTT, 16 GB swapfile, `zswap.enabled=Y`, `zswap.shrinker_enabled=N`). The validation report covers build provenance, ABI audit, clean-XDG portability, launcher self-tests, ACM audio unit tests, zswap helper concurrency/recovery tests, and live multi-game regressions. [Validation report](VALIDATION-0.1.1.md)
 
 ## Library and archives
 
@@ -76,7 +87,7 @@ Open **Settings → Performance Profiles** for the global selection. To try a ch
 
 | Profile | What it changes |
 |---|---|
-| **Dmorazasanchez** | Recommended starting point. Uses the consolidated defaults, including block-aware AMM allocation, adjacent unbind batching and synchronous virtual-memory completion by default. |
+| **Dmorazasanchez** | Recommended starting point. Uses the consolidated defaults: block-aware AMM allocation, AMM GTT reclamation, deferred VA sync batching, PS5 CPU thread layout with opt-in RT off, and automatic kernel huge-PDE detection. |
 | **MastaG** | Uses the smallest suitable contiguous AMM range and requests renderer unbind batching, presentation drain isolation, stream renewal after mapping changes, explicit synchronization and deferred VA completion. The core probes the driver before activating optional paths. Settings supported only by the MastaG reference engine are shown in Developer Settings. |
 | **Superkeka Main** | Uses first-fit AMM allocation. Choose **Main** on the Superkeka card and apply it. |
 | **Superkeka Dev** | Uses block-aware best-fit AMM allocation. Choose **Dev** on the same card and apply it. |
@@ -87,13 +98,29 @@ Both Superkeka variants request a transient per-game no-swap scope where the use
 
 A per-game profile can inherit the global configuration. **Restore profile defaults** returns the selected scope to its base strategy values. **Inherit global performance settings** clears the game-specific profile and strategy overrides. The active profile and manual overrides are visible in the launcher. If a driver feature falls back, the selected profile stays saved. Check Developer Settings and the launch log for the effective result.
 
+### Per-game zswap shrinker control (optional)
+
+On 16 GB boards, some memory-intensive titles with HelixSR and frame generation benefit from enabling Linux's zswap shrinker during play, while other titles prefer it disabled. Because `/sys/module/zswap/parameters/shrinker_enabled` is a global kernel parameter, 0.1.1 provides a persistent per-game setting (**Auto / Enabled / Disabled**) backed by an optional, narrowly scoped opt-in helper service (`kyty-zswap-helper`):
+
+- **Auto** enables the shrinker for Ghost of Yōtei and Demon's Souls, keeps it disabled for high-streaming titles configured in the policy table, and leaves the host policy unchanged for other titles.
+- **No broad passwordless root or boot parameter changes.** The helper is strictly opt-in, runs with minimal privileges, validates every request, holds a global lease across GUI, Steam, and direct launches, avoids races with concurrent games, and restores the exact previous host value on normal exit, crash, failed launch, or helper restart.
+- When the helper is not installed or the kernel does not expose zswap shrinker control, games launch normally with the existing host policy and the launcher displays the current status.
+
+```bash
+./KytyPS5-Native-BC-250-0.1.1-x86_64.AppImage --install-zswap-helper --dry-run
+./KytyPS5-Native-BC-250-0.1.1-x86_64.AppImage --install-zswap-helper
+./KytyPS5-Native-BC-250-0.1.1-x86_64.AppImage --uninstall-zswap-helper
+```
+
 ### Developer options and reference engines
 
-- **Kernel capabilities** shows evidence for GEM_VA2, deferred TLB batching, explicit synchronization and EOP. Some facts are available before launch. Effective initialization comes from the core's startup log.
-- **AMM** controls how the guest memory allocator finds ranges and batches map or unmap work. **APR** controls archive streaming. APR lookahead modes 0–3 and normal, random or sequential read advice can be selected where supported. The physical storage and game workload affect the result.
-- **Reference executables** are separate MastaG and Superkeka Dev routes for technical comparison. Their saves are isolated from the default consolidated route. Superkeka Main is available as an integrated profile. Legacy and reference engines can expose a narrower graphics and archive feature set.
-- **Experimental options** include selected GPU-memory and PRT strategies. Keep the profile defaults unless testing a specific feature and reviewing the startup evidence.
-- **Ray tracing** is a separate option on supported routes. Patches and cheats are checked against the selected game's identity and version. Keep corrections, patches and performance tests independent so you can identify the source of a change.
+- **Kernel capabilities** reports GEM_VA2, deferred TLB batching, huge PDE remainder (`bc250_prt_remainder_huge` patch 0040/0039), explicit synchronization, EOP, and live zswap shrinker/helper status.
+- **CPU and scheduling** exposes **PS5 CPU thread layout** (`KYTY_THREAD_LAYOUT`: PS5 layout / Host split / Off) and **Guest real-time thread priorities** (`KYTY_THREAD_RT`: Off recommended / Opt-in FIFO/RR).
+- **GPU memory management** exposes **Zswap shrinker**, **AMM GTT unused block demotion** (`KYTY_AMM_DEMOTE`), **AMM resident packing** (`KYTY_AMM_RESIDENT_PACK`), and **Split 2 MiB kept-part remap** (`KYTY_NATIVE_GPU_KEPT_REMAP`: Auto / Force On / Force Off).
+- **APR and AMM asset streaming** exposes **AMM deferred VA sync batching** (`KYTY_AMM_VA_BATCH`), **AMM U1 map batching** (`KYTY_AMM_U1`), and APR lookahead modes 0–3 with normal, random, or sequential read advice.
+- **Archive processing** exposes the **Parallel (Zstd / KYL4)** vs **Compatibility (serial)** reader and per-title **PlayGo** (`playgo` / `KYTY_PLAYGO_HACK`).
+- **Reference executables** are separate MastaG and Superkeka Dev routes for technical comparison. Their saves are isolated from the default consolidated route.
+- **Ray tracing and cheats:** Ray tracing is a separate option on supported routes. Bundled patches and cheats are version- and executable-checked against the installed title and start disabled by default.
 
 ## Graphics, reconstruction and frame generation
 
@@ -109,21 +136,21 @@ For a new title, start with **Game default** reconstruction. This lets the title
 
 In **Upscaling & Frame Generation**, use **Frame Generation → FSR 3 · 2×** on a supported title. The core uses the game's depth and motion to insert a generated frame between rendered frames. **Automatic** can enable it below 50 rendered FPS where supported, and the core can pause it under memory pressure. A 30 FPS render rate with 2× frame generation can present around 60 FPS while the game logic and input still follow its rendered frames.
 
-Some version-checked titles expose extra **Frame Generation Corrections**. The master switch controls four corrections together and keeps their individual choices. Depending on the verified title, you may see screen-edge correction, local shadow or vehicle correction, character and occluder correction, and temporal shadow stabilization. Local strength adjusts the local correction. Resolution-aware working buffers and 32-phase jitter, depth, motion and history corrections are used on the matching integration paths. These controls can differ by title and build.
+Some version-checked titles expose extra **Frame Generation Corrections**. The master switch controls four corrections together and keeps their individual choices. Depending on the verified title, you may see screen-edge correction, local shadow or vehicle correction, character and occluder correction, and temporal shadow stabilization. Local strength adjusts the local correction. Resolution-aware working buffers and 32-phase jitter, depth, motion, reactive mask, LOD and history corrections are used on the matching integration paths. These controls can differ by title and build.
 
 ### Lossless Scaling frame generation
 
 **Fixed 2×** doubles presentation frames. **Adaptive 60 FPS** aims for a 60 FPS presentation target. The two Lossless Scaling modes use the MAKO presentation layer and need a compatible `Lossless.dll` from your own Lossless Scaling installation. Kyty can detect it in a Steam library or import it explicitly:
 
 ```bash
-./KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage --setup-lossless "/path/to/Lossless.dll"
+./KytyPS5-Native-BC-250-0.1.1-x86_64.AppImage --setup-lossless "/path/to/Lossless.dll"
 ```
 
 Choose one frame generator for troubleshooting. Active Lossless Scaling takes precedence over native FSR 3.1. If its DLL is unavailable, the launcher reports that the requested frame generation is off. Try the game with frame generation **Off** first if you see ghosting, uneven pacing, black screens or memory pressure.
 
 ## Set up optional HelixSR
 
-You can play with game-native graphics before setting up anything here.
+You can play with game-native graphics before setting up anything here. The package bundles only the redistributable MIT HLX IPC helper (`beta/hlx-helper`); non-redistributable HelixSR FSR 4 and NVIDIA DLSS components are never bundled and are imported or generated locally by the user.
 
 ### HLX FSR 4
 
@@ -131,7 +158,7 @@ You can play with game-native graphics before setting up anything here.
 2. Register Proton and import the ZIP. Keep the Proton directory in place because Kyty registers it by path.
 
    ```bash
-   ./KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage --import-upscalers \
+   ./KytyPS5-Native-BC-250-0.1.1-x86_64.AppImage --import-upscalers \
      --proton "/path/to/Proton/files" \
      --helix-zip "/path/to/HelixSR-3.4.1.zip"
    ```
@@ -145,7 +172,7 @@ The official ZIP SHA-256 is `31ab3fcee0aa385712c123c6717dc579c60aeaeff40f705dbe9
 Register Proton and have the same official HelixSR ZIP available. Run this explicit setup from a terminal:
 
 ```bash
-./KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage \
+./KytyPS5-Native-BC-250-0.1.1-x86_64.AppImage \
   --setup-helix-dlss "/path/to/HelixSR-3.4.1.zip"
 ```
 
@@ -162,8 +189,8 @@ HelixSR can prompt before obtaining NVIDIA components. Its setup generates the n
 ### Desktop shortcut and Safe Launch
 
 ```bash
-./KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage --install-desktop
-KYTYPS5_SAFE_LAUNCH=1 ./KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage
+./KytyPS5-Native-BC-250-0.1.1-x86_64.AppImage --install-desktop
+KYTYPS5_SAFE_LAUNCH=1 ./KytyPS5-Native-BC-250-0.1.1-x86_64.AppImage
 ```
 
 The desktop shortcut points to the current AppImage location. Run the installer again if you move it. Safe Launch selects the consolidated serial archive reader and disables optional graphics injection for launches in that session. Start the launcher again normally to return to your saved choices.
@@ -171,14 +198,15 @@ The desktop shortcut points to the current AppImage location. Run the installer 
 ### Diagnostic commands and optional host preparation
 
 ```bash
-./KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage --doctor
-./KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage --doctor --json
-./KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage --collect-report
-./KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage --prepare-system --status
-./KytyPS5-Native-BC-250-0.1.0-x86_64.AppImage --prepare-system --dry-run
+./KytyPS5-Native-BC-250-0.1.1-x86_64.AppImage --doctor
+./KytyPS5-Native-BC-250-0.1.1-x86_64.AppImage --doctor --json
+./KytyPS5-Native-BC-250-0.1.1-x86_64.AppImage --collect-report
+./KytyPS5-Native-BC-250-0.1.1-x86_64.AppImage --install-zswap-helper --dry-run
+./KytyPS5-Native-BC-250-0.1.1-x86_64.AppImage --prepare-system --status
+./KytyPS5-Native-BC-250-0.1.1-x86_64.AppImage --prepare-system --dry-run
 ```
 
-The doctor reads CPU and GPU information, render and KFD access, kernel capabilities, memory and swap, and available session information. `--collect-report` saves a local diagnostic archive. Review it before sharing because logs can contain system details and paths. `--prepare-system --status` and `--prepare-system --dry-run` show the optional managed host presets. Applying those presets requires administrator access and a reboot. `--prepare-system --revert` reverses the managed preset changes. Skip these preparation commands on a correctly configured host.
+The doctor reads CPU and GPU information, render and KFD access, kernel capabilities (including `bc250_prt_remainder_huge` and zswap shrinker helper state), memory and swap, and available session information. `--collect-report` saves a local diagnostic archive. Review it before sharing because logs can contain system details and paths. `--prepare-system --status` and `--prepare-system --dry-run` show the optional managed host presets. Applying those presets requires administrator access and a reboot. `--prepare-system --revert` reverses the managed preset changes. Skip these preparation commands on a correctly configured host.
 
 ## Saves, updates and offline use
 
@@ -195,4 +223,4 @@ The active XDG variables override these defaults. To update, quit the launcher a
 
 ## Contributors and source
 
-KytyPS5 Native builds on the original Kyty work, Superkeka's KytyPS5-Native project, MastaG's BC-250 additions, and Lonewolf0622's HelixSR. **Tributes & Credits** presents the three original odes and formal credits offline. [Source provenance](SOURCE-PROVENANCE.md) · [Build guide](RELEASE-BUILD.md) · [Third-party notices](beta/packaging/THIRD-PARTY.md)
+KytyPS5 Native builds on the original Kyty work, Superkeka's KytyPS5-Native project, MastaG's BC-250 additions, and Lonewolf0622's HelixSR. **Tributes & Credits** presents the three original odes and formal credits offline. [Changelog](CHANGELOG.md) · [Validation report](VALIDATION-0.1.1.md) · [Source provenance](SOURCE-PROVENANCE.md) · [Build guide](RELEASE-BUILD.md) · [Third-party notices](beta/packaging/THIRD-PARTY.md)
