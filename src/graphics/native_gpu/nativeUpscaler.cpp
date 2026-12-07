@@ -5489,7 +5489,17 @@ bool CompositeShaderMatch(uint64_t ps) {
             const uint64_t hash=CodeHash64(ps);
             if(!hash)return false;
             if(shaders.size()>4096){shaders.clear();g_comp_cache_gen.fetch_add(1,std::memory_order_release);}
-            it=shaders.emplace(ps,hash==P.taa_composite_hash?1:(P.taa_composite_hash_hdr && hash==P.taa_composite_hash_hdr?2:0)).first;
+            int m = hash==P.taa_composite_hash?1:(P.taa_composite_hash_hdr && hash==P.taa_composite_hash_hdr?2:0);
+            // alternate_shader_hashes: the title's other permutations of the same composite (GTA VI focus view)
+            if (!m && std::find(P.taa_composite_hash_alts.begin(), P.taa_composite_hash_alts.end(), hash) != P.taa_composite_hash_alts.end()) m = 1;
+            // KYTY_UPSCALER_COMPOSITE_LOG=1: name every full-screen draw that reached the composite check without matching,
+            // once per shader, so a state the profile misses (a new composite permutation) can be added to the profile.
+            if (!m) {
+                static const bool log_candidates = [] { const char* e = std::getenv("KYTY_UPSCALER_COMPOSITE_LOG"); return e != nullptr && e[0] == '1'; }();
+                static std::atomic<unsigned> noted {0};
+                if (log_candidates && noted.fetch_add(1) < 64) LogJson("{\"event\":\"composite_candidate\",\"hash\":\"%016llx\",\"ps\":\"0x%llx\"}", static_cast<unsigned long long>(hash), static_cast<unsigned long long>(ps));
+            }
+            it=shaders.emplace(ps,m).first;
         }
         match=it->second;
         tl_cache.Store(ps,match);

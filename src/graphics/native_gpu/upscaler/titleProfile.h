@@ -100,6 +100,9 @@ struct TitleProfile {
 	uint64_t taa_composite_hash_hdr = 0;
 	uint32_t taa_composite_scene_format_hdr = 0;
 	bool taa_composite_ldr_hdr = false;
+	// "alternate_shader_hashes": other pixel shaders of the same composite (same table, scene T# and constants layout) the
+	// title swaps in for some states, e.g. GTA VI's focus view (desaturation + vignette). Treated exactly like shader_hash.
+	std::vector<uint64_t> taa_composite_hash_alts;
 	bool     taa_composite_ldr = false;      // the scene is display-referred (after tone mapping): no HDR, no auto exposure
 	std::vector<uint32_t> taa_composite_counts {4}; // the composite draw's vertex count(s) (DeS 4, GTA VI 3)
 	float    taa_near = 0.1f, taa_far = 10000.0f, taa_fov = 1.0f;
@@ -332,6 +335,13 @@ inline TitleProfile LoadTaaBlock(TitleProfile p, const Json* r, bool static_rout
                     }
                 }
             }
+			if (const Json* alts = JGet(composite, "alternate_shader_hashes"); alts != nullptr && alts->is_array()) {
+				for (const auto& e: *alts) {
+					const std::string a = JStr(&e);
+					const uint64_t v = a.empty() ? 0 : std::strtoull(a.c_str(), nullptr, 16);
+					if (v != 0) p.taa_composite_hash_alts.push_back(v);
+				}
+			}
 			p.taa_composite_hash = std::strtoull(hash.c_str(), nullptr, 16);
 		}
 	}
