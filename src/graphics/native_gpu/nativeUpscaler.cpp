@@ -5492,13 +5492,6 @@ bool CompositeShaderMatch(uint64_t ps) {
             int m = hash==P.taa_composite_hash?1:(P.taa_composite_hash_hdr && hash==P.taa_composite_hash_hdr?2:0);
             // alternate_shader_hashes: the title's other permutations of the same composite (GTA VI focus view)
             if (!m && std::find(P.taa_composite_hash_alts.begin(), P.taa_composite_hash_alts.end(), hash) != P.taa_composite_hash_alts.end()) m = 1;
-            // KYTY_UPSCALER_COMPOSITE_LOG=1: name every full-screen draw that reached the composite check without matching,
-            // once per shader, so a state the profile misses (a new composite permutation) can be added to the profile.
-            if (!m) {
-                static const bool log_candidates = [] { const char* e = std::getenv("KYTY_UPSCALER_COMPOSITE_LOG"); return e != nullptr && e[0] == '1'; }();
-                static std::atomic<unsigned> noted {0};
-                if (log_candidates && noted.fetch_add(1) < 64) LogJson("{\"event\":\"composite_candidate\",\"hash\":\"%016llx\",\"ps\":\"0x%llx\"}", static_cast<unsigned long long>(hash), static_cast<unsigned long long>(ps));
-            }
             it=shaders.emplace(ps,m).first;
         }
         match=it->second;
@@ -5521,7 +5514,34 @@ bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud
                    Boundary* out, uint64_t* replacement_ud) {
 	const TitleProfile& P  = Prof();
 	const uint32_t      cu = P.taa_composite_table ? P.taa_composite_ud : 0u; // the user data pair the composite reads through
-	if (!CompositeShaderMatch(ps) || cu + 1u >= 16u || ((ud_have >> cu) & 3u) != 3u) return false;
+	if (cu + 1u >= 16u || ((ud_have >> cu) & 3u) != 3u) return false;
+	if (!CompositeShaderMatch(ps)) {
+		// KYTY_UPSCALER_COMPOSITE_LOG=1: a draw that reads, through the composite's user-data pair, a render-sized scene of the
+		// composite's format with another pixel shader is a composite permutation the profile lacks (GTA VI's focus view).
+		// Logged once per shader so its hash can go into alternate_shader_hashes.
+		static const bool log_candidates = [] { const char* e = std::getenv("KYTY_UPSCALER_COMPOSITE_LOG"); return e != nullptr && e[0] == '1'; }();
+		if (log_candidates && P.taa_composite_table && g_dev.state.load() == 2) {
+			ShaderTextureResource cand {};
+			uint64_t cand_at = 0;
+			if (ResolvePath(ud, ud_have, P.taa_composite_scene, &cand_at) && TryRead(cand_at, cand.fields, 32) == 32 && Plain2D(cand) &&
+			    static_cast<uint32_t>(cand.Format()) == P.taa_composite_scene_format) {
+				const auto render = LevelSize(g_level.load());
+				const uint32_t w = cand.Width5() + 1u, h = cand.Height5() + 1u;
+				if (w == render.first && h == render.second) {
+					static std::mutex m;
+					static std::map<uint64_t, uint64_t> seen; // ps -> hash
+					std::lock_guard g(m);
+					if (seen.find(ps) == seen.end() && seen.size() < 64) {
+						const uint64_t hash = CodeHash64(ps);
+						seen.emplace(ps, hash);
+						LogJson("{\"event\":\"composite_candidate\",\"hash\":\"%016llx\",\"ps\":\"0x%llx\",\"scene\":[%u,%u]}",
+						        static_cast<unsigned long long>(hash), static_cast<unsigned long long>(ps), w, h);
+					}
+				}
+			}
+		}
+		return false;
+	}
 	auto reject = [](const char* why, float a, float b, uint32_t w, uint32_t h) {
 		static std::atomic<unsigned> noted {0};
 		if (noted.fetch_add(1) < 4) LogJson("{\"event\":\"composite_rejected\",\"why\":\"%s\",\"value\":[%.6g,%.6g],\"scene\":[%u,%u]}", why, a, b, w, h);
