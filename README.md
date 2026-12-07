@@ -530,6 +530,14 @@ The launcher uses .NET SDK 10. The optional HLX helper is under [`beta/hlx-helpe
 
 **Known limitations:** `/sys/module/zswap/parameters/shrinker_enabled` is a global kernel parameter requiring opt-in `--install-zswap-helper` for automatic per-game switching; multi-hour endurance sessions and Ultra Quality + FG memory ceilings on 16 GB boards remain outside formal guarantees; Demon's Souls' rare pre-existing startup GPU stall (exit 70) predates 0.1.1. See [VALIDATION-0.1.1.md](https://github.com/dmorazasanchez/KytyPS5-Native---BC-250-HelixSR-/releases/download/v0.1.1/VALIDATION-0.1.1.md), [CHANGELOG.md](https://github.com/dmorazasanchez/KytyPS5-Native---BC-250-HelixSR-/releases/download/v0.1.1/CHANGELOG.md), [BUILD-MANIFEST.json](https://github.com/dmorazasanchez/KytyPS5-Native---BC-250-HelixSR-/releases/download/v0.1.1/BUILD-MANIFEST.json) and [ELF-ABI.json](https://github.com/dmorazasanchez/KytyPS5-Native---BC-250-HelixSR-/releases/download/v0.1.1/ELF-ABI.json) for full recorded evidence.
 
+## Support development
+
+If you enjoy this community fork and would like to support my maintenance, testing, performance optimisation, integration, and packaging work, voluntary donations are welcome via [Ko-fi](https://ko-fi.com/davidmorazasanchez).
+
+[![Support me on Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20development-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/davidmorazasanchez)
+
+Donations are entirely optional and do not unlock features, builds, or priority support. The project remains free and open source. Contributions support my work on this fork, not the upstream projects. Please also consider supporting [Superkeka](https://github.com/superkeka), [MastaG](https://github.com/MastaG), [Lonewolf0622](https://github.com/lonewolf0622), and the original developers whose work makes this project possible.
+
 ## Credits and licenses
 
 > **This is a community fork, not an independent emulator.** The original authors retain credit for their work.
