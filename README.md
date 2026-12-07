@@ -7,6 +7,10 @@ A community fork of **[Superkeka's KytyPS5-Native](https://github.com/superkeka/
 
 [**Download 0.1.1**](https://github.com/dmorazasanchez/KytyPS5-Native---BC-250-HelixSR-/releases/tag/v0.1.1) · [Report an issue](https://github.com/dmorazasanchez/KytyPS5-Native---BC-250-HelixSR-/issues) · [Upstream](https://github.com/superkeka/KytyPS5-Native)
 
+[![Support me on Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20development-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/davidmorazasanchez)
+
+*Enjoying the project? Voluntary donations help support continued development and hardware testing.*
+
 [Downloads](#downloads) · [What's new](#whats-new-in-011) · [Quick start](#start-here) · [Host preparation](#host-preparation-and-memory) · [Library and archives](#library-and-archives) · [Performance profiles](#performance-profiles) · [Graphics](#graphics-reconstruction-and-frame-generation) · [HelixSR setup](#set-up-optional-helixsr) · [Game sessions](#dedicated-ps5-gaming-mode) · [Tested games](#tested-games-and-compatibility) · [Developer reference](#developer-reference) · [Troubleshooting](#controller-operation-and-troubleshooting) · [Build and validation](#build-source-and-validation) · [Credits](#credits-and-licenses)
 
 ## Downloads
@@ -533,8 +537,6 @@ The launcher uses .NET SDK 10. The optional HLX helper is under [`beta/hlx-helpe
 ## Support development
 
 If you enjoy this community fork and would like to support my maintenance, testing, performance optimisation, integration, and packaging work, voluntary donations are welcome via [Ko-fi](https://ko-fi.com/davidmorazasanchez).
-
-[![Support me on Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20development-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/davidmorazasanchez)
 
 Donations are entirely optional and do not unlock features, builds, or priority support. The project remains free and open source. Contributions support my work on this fork, not the upstream projects. Please also consider supporting [Superkeka](https://github.com/superkeka), [MastaG](https://github.com/MastaG), [Lonewolf0622](https://github.com/lonewolf0622), and the original developers whose work makes this project possible.
 
