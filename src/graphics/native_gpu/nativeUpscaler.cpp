@@ -3941,7 +3941,7 @@ uint64_t                  g_deferred_taa_sequence = 0;
 // focus view) switches the route to "keep the title's TAA" for the frames that follow, until none has been drawn for
 // kKeepTaaHoldSec. The decision for a frame is taken at its TAA (before its post chain runs), so the first frame of the
 // state is still reconstructed the usual way; every later one keeps the TAA. Hold time covers short gaps in the state.
-constexpr double kKeepTaaHoldSec = 0.25;
+constexpr double kKeepTaaHoldSec = 0.12; // ~3-4 frames at 30 fps: the state persists while its passes keep coming
 std::atomic<double> g_keep_taa_until {0};
 bool CompositeKeepsTaa() {
 	static const bool v = [] {
