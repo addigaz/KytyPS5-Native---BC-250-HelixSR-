@@ -464,9 +464,17 @@ bool Audio::QueueSdlAudio(PortOut* port, const void* data, bool blocking, float 
 	int      queued          = -1;
 	if (port->samples_num != 0 && port->freq != 0) {
 		const auto buffer_us = (1000000ULL * port->samples_num) / port->freq;
+		// KYTY_AUDIO_LATENCY_MS: the output cushion (default 40 ms). A device that pulls in large or uneven chunks
+		// (DisplayPort/HDMI audio through PipeWire at quantum 512..8192) runs a 40 ms queue dry, which restarts it in
+		// silence (an audible gap); 80-120 ms trades that for latency the game does not notice.
+		static const uint64_t target_latency_us = [] {
+			const char* e = std::getenv("KYTY_AUDIO_LATENCY_MS");
+			const long  v = e != nullptr ? std::strtol(e, nullptr, 10) : 0;
+			return v >= 10 && v <= 500 ? static_cast<uint64_t>(v) * 1000ULL : AUDIO_OUT_TARGET_LATENCY_US;
+		}();
 		const auto buffers =
 		    buffer_us != 0
-		        ? static_cast<uint32_t>((AUDIO_OUT_TARGET_LATENCY_US + buffer_us - 1) / buffer_us)
+		        ? static_cast<uint32_t>((target_latency_us + buffer_us - 1) / buffer_us)
 		        : 2u;
 		// The cushion also holds a whole pull of the device and the blocks around it, or its pulls
 		// would empty the queue.
