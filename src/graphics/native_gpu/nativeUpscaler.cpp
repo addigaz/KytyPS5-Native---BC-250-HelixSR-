@@ -4185,10 +4185,19 @@ void NoteKeepTaaShader(uint64_t ps) {
 		tl_cache.Store(ps, hit != 0);
 	}
 	if (hit == 0) return;
-	const double until = MonoSec() + kKeepTaaHoldSec;
+	const double now = MonoSec(), until = now + kKeepTaaHoldSec;
 	const double before = g_keep_taa_until.exchange(until, std::memory_order_relaxed);
-	static std::atomic<unsigned> noted {0};
-	if ((before == 0 || MonoSec() > before) && noted.fetch_add(1) < 8) LogJson("{\"event\":\"keep_taa\",\"why\":\"post shader\",\"ps\":\"0x%llx\"}", static_cast<unsigned long long>(ps));
+	if (before == 0 || now > before) { // a new activation (the state ended at least kKeepTaaHoldSec ago)
+		static std::atomic<unsigned> noted {0};
+		if (noted.fetch_add(1) < 64) {
+			uint64_t hash = 0;
+			{
+				std::lock_guard lock(g_kt_mutex);
+				if (auto it = g_kt_shaders.find(ps); it != g_kt_shaders.end()) hash = CodeHash64(ps);
+			}
+			LogJson("{\"event\":\"keep_taa\",\"why\":\"post shader\",\"ps\":\"0x%llx\",\"hash\":\"%016llx\"}", static_cast<unsigned long long>(ps), static_cast<unsigned long long>(hash));
+		}
+	}
 }
 namespace {
 bool EmitHudless(const ShaderTextureResource& t, uint64_t id, std::vector<uint32_t>& ib, bool mirror_x, bool encoded = false);
