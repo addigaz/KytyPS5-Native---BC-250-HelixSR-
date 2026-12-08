@@ -3937,12 +3937,21 @@ std::atomic<bool>         g_composite_kept_taa {false}; // true when the armed T
 uint64_t                  g_deferred_taa_sequence = 0;
 // KYTY_UPSCALER_COMPOSITE_KEEP_TAA=1 (table_bicubic_v1): the title's TAA keeps running and cleans its own noise (dithered
 // transparency, screen-space effects); HLX upscales its resolved, post-processed image at the composite with no jitter.
+// keep_taa_shader_hashes (title profile): a post pass seen only in a state whose chain needs a resolved scene (GTA VI's
+// focus view) switches the route to "keep the title's TAA" for the frames that follow, until none has been drawn for
+// kKeepTaaHoldSec. The decision for a frame is taken at its TAA (before its post chain runs), so the first frame of the
+// state is still reconstructed the usual way; every later one keeps the TAA. Hold time covers short gaps in the state.
+constexpr double kKeepTaaHoldSec = 0.25;
+std::atomic<double> g_keep_taa_until {0};
 bool CompositeKeepsTaa() {
 	static const bool v = [] {
 		const char* e = std::getenv("KYTY_UPSCALER_COMPOSITE_KEEP_TAA");
 		return e != nullptr && e[0] == '1';
 	}();
-	return v && Prof().taa_composite_table;
+	if (!Prof().taa_composite_table) return false;
+	if (v) return true;
+	const double until = g_keep_taa_until.load(std::memory_order_relaxed);
+	return until != 0 && MonoSec() < until;
 }
 // KYTY_HLX_DESPECKLE=0: the composite route copies the title's scene into HLX's colour input as it is. By default the
 // copy clamps each pixel to its 8 neighbours (despeckle4.s): the route skips the title's TAA, which would have averaged
@@ -4145,6 +4154,41 @@ bool FgHudlessShaderMatch(uint64_t ps) {
 }
 bool FgHudlessWanted() {
 	return g_fg.hl_bytes != 0 && g_fg.state.load(std::memory_order_relaxed) == 2 && FgWanted();
+}
+// keep_taa_shader_hashes: a full-screen draw with one of the profile's post shaders (GTA VI's focus-view blur pyramid)
+// extends the keep-TAA state (CompositeKeepsTaa) by kKeepTaaHoldSec from now. Cheap per draw: a per-thread cache in
+// front of one code hash per pixel shader address.
+namespace {
+std::mutex               g_kt_mutex;
+std::map<uint64_t, bool> g_kt_shaders; // pixel shader address -> is a keep-TAA post shader
+std::atomic<uint32_t>    g_kt_cache_gen {0};
+} // namespace
+void NoteKeepTaaShader(uint64_t ps) {
+	const auto& list = Prof().taa_keep_taa_hashes;
+	if (list.empty() || ps == 0 || !Prof().taa_composite_table) return;
+	thread_local FastShaderCache tl_cache;
+	const uint32_t gen = g_kt_cache_gen.load(std::memory_order_acquire);
+	int hit = tl_cache.Lookup(ps, gen);
+	if (hit < 0) {
+		std::lock_guard lock(g_kt_mutex);
+		auto it = g_kt_shaders.find(ps);
+		if (it == g_kt_shaders.end()) {
+			const uint64_t hash = CodeHash64(ps);
+			if (hash == 0) return;
+			if (g_kt_shaders.size() > 4096) {
+				g_kt_shaders.clear();
+				g_kt_cache_gen.fetch_add(1, std::memory_order_release);
+			}
+			it = g_kt_shaders.emplace(ps, std::find(list.begin(), list.end(), hash) != list.end()).first;
+		}
+		hit = it->second ? 1 : 0;
+		tl_cache.Store(ps, hit != 0);
+	}
+	if (hit == 0) return;
+	const double until = MonoSec() + kKeepTaaHoldSec;
+	const double before = g_keep_taa_until.exchange(until, std::memory_order_relaxed);
+	static std::atomic<unsigned> noted {0};
+	if ((before == 0 || MonoSec() > before) && noted.fetch_add(1) < 8) LogJson("{\"event\":\"keep_taa\",\"why\":\"post shader\",\"ps\":\"0x%llx\"}", static_cast<unsigned long long>(ps));
 }
 namespace {
 bool EmitHudless(const ShaderTextureResource& t, uint64_t id, std::vector<uint32_t>& ib, bool mirror_x, bool encoded = false);
@@ -5679,7 +5723,7 @@ bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud
 				ff.output_h = frame.Field<uint32_t>(0x704);
 				ff.frame_ms = frame.Field<float>(0x710);
 				ff.reset    = frame.Field<uint8_t>(0x718) != 0;
-				if (CompositeKeepsTaa()) {
+				if (g_composite_kept_taa.load(std::memory_order_relaxed)) {
 					ff.jitter[0] = 0.0f;
 					ff.jitter[1] = 0.0f;
 				}
@@ -6286,6 +6330,7 @@ bool FgHudlessWanted() {
 	return false;
 }
 bool FgHudlessShaderMatch(uint64_t) { return false; }
+void NoteKeepTaaShader(uint64_t) {}
 bool FgHudlessReplayDraw(uint64_t, const uint32_t*, uint32_t, std::vector<uint32_t>&) { return false; }
 bool FgHudlessReplayCopy(uint64_t, uint32_t, uint32_t, uint32_t, std::vector<uint32_t>&) { return false; }
 bool FgHudlessDraw(uint64_t, const uint32_t*, uint32_t, std::vector<uint32_t>&) {
